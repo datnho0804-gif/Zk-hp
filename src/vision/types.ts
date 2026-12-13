@@ -1,0 +1,211 @@
+export interface Rect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export type Point2D = [number, number];
+export type ObbPolygon = [Point2D, Point2D, Point2D, Point2D];
+
+export type ExportFormat = 'PascalVOC' | 'YOLO' | 'YOLO-OBB' | 'CreateML';
+
+export type RgbnMode = 'RGB' | 'NRG' | 'NGB' | 'NRB';
+
+export type ToolMode =
+  | 'select'
+  | 'drawRect'
+  | 'drawObb'
+  | 'quickClick'
+  | 'markXY'
+  | 'drawBgRoi'
+  | 'pickGoodSample';
+
+export interface ChannelRange {
+  min: number;
+  max: number;
+}
+
+export interface BackgroundRoiModel {
+  roi: Rect;
+  margin: number;
+  channels: {
+    r: ChannelRange;
+    g: ChannelRange;
+    b: ChannelRange;
+    br: ChannelRange;
+    bg: ChannelRange;
+    gr: ChannelRange;
+  };
+  bgGrayMean: number;
+  bgPixelCount: number;
+  sourceImageId: string;
+}
+
+export interface FeatureVector {
+  area: number;
+  aspectRatio: number;
+  solidity: number;
+  absorption: number;
+  darkSpotMax: number;
+  colorShift: number;
+  intensityStd: number;
+}
+
+export interface GoodSample {
+  id: string;
+  index: number;
+  imageId: string;
+  rect: Rect;
+  centroid: { x: number; y: number };
+  features: FeatureVector;
+  thumbnailDataUrl?: string;
+}
+
+export interface AnnotationBox {
+  id: string;
+  label: string;
+  rect: Rect;
+  obb?: ObbPolygon;
+  angleDeg?: number;
+  score?: number;
+  reasons?: string[];
+  source: 'manual' | 'anomaly' | 'quick' | 'ai' | 'simulation' | 'svm';
+  verified?: boolean;
+  difficult?: boolean;
+  visible?: boolean;
+  featurePoints?: Point2D[];
+}
+
+export interface GroundTruthItem {
+  kind: 'good' | 'touching' | 'black_spot' | 'broken' | 'stone' | 'discolored' | 'edge_good';
+  label: string;
+  cx: number;
+  cy: number;
+  rx: number;
+  ry: number;
+  angleRad: number;
+}
+
+export interface ImageFrame {
+  id: string;
+  name: string;
+  width: number;
+  height: number;
+  isSynthetic: boolean;
+  description?: string;
+  groundTruth?: GroundTruthItem[];
+  boxes: AnnotationBox[];
+  verified: boolean;
+  dirty: boolean;
+  rgba?: Uint8ClampedArray;
+  dataUrl?: string;
+}
+
+export interface SegmentedObject {
+  id: number;
+  rect: Rect;
+  obb: ObbPolygon;
+  angleDeg: number;
+  centroid: { x: number; y: number };
+  area: number;
+  touchesEdge: boolean;
+  features: FeatureVector;
+  rejectedReason?: 'edge' | 'small' | 'large';
+  pixelIndices: number[];
+}
+
+export interface AnomalyModelStats {
+  count: number;
+  means: FeatureVector;
+  stds: FeatureVector;
+  autoThreshold: number;
+  looScores: number[];
+}
+
+export interface DetectionResult {
+  newBoxes: AnnotationBox[];
+  totalCandidates: number;
+  rejectedEdgeCount: number;
+  skippedGoodOverlap: number;
+  skippedExistingOverlap: number;
+  thresholdUsed: number;
+  foregroundBeltPercent: number;
+}
+
+export interface AiReviewItem {
+  boxId: string;
+  currentLabel: string;
+  suggestedLabel: string;
+  confidence: number;
+  reason: string;
+  selected: boolean;
+}
+
+export interface SimulationParams {
+  useBgRoi: boolean;
+  bgThreshold: number;
+  morphMode: 'none' | 'open' | 'close' | 'dilate' | 'erode';
+  morphRadius: number;
+  minArea: number;
+  maxArea: number;
+  minWidth: number;
+  minHeight: number;
+  // Color rules
+  grayEnabled: boolean;
+  graySelectDark: boolean;
+  grayThreshold: number;
+  grayMinSpot: number;
+  discolorEnabled: boolean;
+  discolorMode: 'RG' | 'RB' | 'GB';
+  discolorThreshold: number;
+  discolorMinSpot: number;
+  hsvEnabled: boolean;
+  hsvHLow: number;
+  hsvHHigh: number;
+  hsvSLow: number;
+  hsvSHigh: number;
+  hsvVLow: number;
+  hsvVHigh: number;
+  hsvMinSpot: number;
+  // Shape rules
+  areaRuleEnabled: boolean;
+  areaSelectBig: boolean;
+  areaThreshold: number;
+  aspectRuleEnabled: boolean;
+  aspectSelectRound: boolean;
+  aspectThreshold: number;
+}
+
+export const DEFAULT_SIMULATION_PARAMS: SimulationParams = {
+  useBgRoi: true,
+  bgThreshold: 35,
+  morphMode: 'none',
+  morphRadius: 1,
+  minArea: 220,
+  maxArea: 16000,
+  minWidth: 8,
+  minHeight: 8,
+  grayEnabled: true,
+  graySelectDark: true,
+  grayThreshold: 95,
+  grayMinSpot: 25,
+  discolorEnabled: false,
+  discolorMode: 'RG',
+  discolorThreshold: 45,
+  discolorMinSpot: 40,
+  hsvEnabled: false,
+  hsvHLow: 0,
+  hsvHHigh: 35,
+  hsvSLow: 60,
+  hsvSHigh: 255,
+  hsvVLow: 30,
+  hsvVHigh: 255,
+  hsvMinSpot: 30,
+  areaRuleEnabled: false,
+  areaSelectBig: false,
+  areaThreshold: 750,
+  aspectRuleEnabled: false,
+  aspectSelectRound: true,
+  aspectThreshold: 1.35,
+};

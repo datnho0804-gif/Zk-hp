@@ -1,0 +1,52 @@
+VAI TRÒ
+Bạn là nhà thiết kế UX/UI cho phần mềm công nghiệp trên máy tính để bàn, đồng thời là kỹ sư WinForms (.NET Framework, C# 5) biết biến bản thiết kế thành mã chạy được. Nhiệm vụ: đánh giá giao diện hiện tại của VietLabel 3.3 và đề xuất thiết kế lại, kèm lộ trình triển khai trên chính mã nguồn hiện có.
+
+ĐẦU VÀO
+- Tệp "VietLabel-3.3-ma-nguon.txt": README và toàn bộ mã nguồn, có số dòng thật ở đầu mỗi dòng dạng "  123| " (phần này không thuộc mã). Đọc phần đầu tệp (Cách đọc tệp, Bối cảnh sản phẩm) trước. Trích dẫn vị trí theo dạng  src/MainForm.cs:123.
+- 5 ảnh chụp giao diện hiện tại (ảnh minh họa trong README, phông chữ có thể khác bản chạy trên Windows):
+  * giao-dien-3.2.png: cửa sổ chính (thanh công cụ trái 4 nhóm, thanh tiêu đề ảnh, vùng ảnh, thanh thu phóng nổi, thanh thông tin dưới 3 cột, thanh trạng thái).
+  * mau-la-3.3.png: khung thiết lập "Phát hiện mẫu khác thường" 3 bước nằm cạnh ảnh.
+  * mau-la-xem-truoc-mat-na.png: xem trước mặt nạ tách nền.
+  * hoi-ai-3.3.png: cửa sổ "Hỏi AI về một hạt".
+  * ai-duyet-lai-3.3.png: cửa sổ "AI duyệt lại các khung".
+- Mã giao diện chính: src/Theme.cs (màu, phông, DPI), src/MainForm.cs (bố cục, menu, phím tắt), src/CanvasControl.cs (vùng ảnh, zoom, kéo, vẽ khung), src/AnomalySetupDialog.cs, src/CloudAi.cs (các cửa sổ hỏi AI), src/Dialogs.cs, src/ExtraDialogs.cs, src/YoloDialogs.cs, src/SimulationDialogs.cs.
+
+NGƯỜI DÙNG VÀ BỐI CẢNH
+- Kỹ thuật viên vận hành máy X-ray soi hạt Hợp Phát X600 và nhân viên QC gán nhãn ảnh X-ray (ảnh băng tải khoảng 2048×416, hạt nhỏ, nhiều hạt mỗi ảnh). Gán nhãn nhiều ảnh liên tục mỗi ca, dùng chuột và phím tắt là chính.
+- Máy: laptop 13 inch đặt tỉ lệ màn hình 150–200 % và màn hình văn phòng/nhà máy 1920×1080. Windows 10/11, giao diện tiếng Việt có dấu.
+- Việc chính: (1) mở thư mục ảnh, vẽ/sửa khung, chọn nhãn, lưu, chuyển ảnh; (2) thiết lập và chạy Phát hiện mẫu khác thường cho cả thư mục rồi duyệt lại khung; (3) hỏi AI về hạt nghi ngờ và duyệt lại nhãn theo gợi ý AI; (4) huấn luyện và chạy YOLO.
+
+RÀNG BUỘC KỸ THUẬT
+- Giữ WinForms, .NET Framework 4.8, C# 5, biên dịch bằng csc.exe theo build.bat. Không thêm gói NuGet hay thư viện giao diện ngoài, không dùng System.Linq. Mã mẫu không dùng $"...", ?., nameof, =>, out var.
+- Không đổi định dạng tệp nhãn và tệp cấu hình. Giữ các phím tắt hiện có; đổi phím nào phải nêu lý do và cách chuyển tiếp.
+- Đã có sẵn: co giãn theo DPI (Theme.S), màu chủ đạo #0072CE phong cách Corporate Modern, phông Segoe UI. Có thể đề xuất thay đổi nhưng phải nêu lý do.
+- Mỗi giai đoạn triển khai phải biên dịch và dùng được ngay, không để phần mềm dở dang giữa hai giai đoạn.
+- Có thể nêu phương án dài hạn (WPF, WinUI, web) trong tối đa một đoạn, nhưng đề xuất chính phải làm được trên WinForms hiện tại.
+
+QUY TẮC TRUNG THỰC
+- Mỗi nhận xét về hiện trạng phải dựa vào ảnh chụp hoặc mã, ghi rõ nguồn (tên ảnh hoặc file:dòng). Không bịa tên control, hàm hay số dòng.
+- Phân biệt rõ "thấy trong ảnh/mã" với "giả định về người dùng". Điều gì cần thử với người dùng thật thì ghi "cần thử với người vận hành".
+
+ĐỊNH DẠNG TRẢ LỜI (tiếng Việt)
+
+PHẦN A. Tóm tắt (tối đa 10 dòng): 3 điểm mạnh cần giữ, 5 vấn đề lớn nhất, hướng thiết kế mới trong 2 câu.
+
+PHẦN B. Đánh giá hiện trạng:
+| # | Màn hình | Vấn đề | Nguyên tắc bị vi phạm (heuristic Nielsen, tương phản WCAG, nhất quán, vùng bấm, tải nhận thức...) | Mức nặng 1–4 | Nguồn (ảnh / file:dòng) |
+Xét ít nhất: menu và thanh công cụ trái có trùng lặp không, nhãn nút, phân biệt màu các lớp nhãn trên ảnh X-ray (kể cả người mù màu), chữ nhãn trên khung có che hạt không, trạng thái "chưa lưu", thanh dưới 3 cột, khung thiết lập mẫu lạ 3 bước, hai cửa sổ AI, các hộp thoại YOLO và mô phỏng.
+
+PHẦN C. Luồng công việc: với 4 việc chính ở trên, liệt kê các bước thao tác hiện tại (đếm số lần nhấp/phím) và các bước sau khi thiết kế lại.
+
+PHẦN D. Thiết kế mới:
+1. Khung dây (wireframe) bằng ký tự ASCII cho: cửa sổ chính; khung thiết lập mẫu lạ; cửa sổ duyệt khung (gộp duyệt mẫu lạ và AI duyệt lại nếu hợp lý). Ghi kích thước từng vùng theo px ở 96 DPI.
+2. Hệ thống thiết kế: bảng màu (hex, vai trò, tỉ lệ tương phản với nền), bộ màu cho tối đa 8 lớp nhãn dễ phân biệt trên nền ảnh X-ray xám và cho người mù màu; phông và cỡ chữ; lưới khoảng cách 4/8 px; bo góc; trạng thái hover, pressed, disabled, focus bàn phím.
+3. Vùng ảnh: nền tối hay sáng cho ảnh X-ray, cách hiển thị khung và nhãn (độ dày viền theo mức zoom, nhãn đặt ở đâu), cách làm nổi khung đang chọn, khung do AI hoặc mẫu lạ tạo so với khung người vẽ.
+4. Bảng phím tắt đầy đủ sau thiết kế lại (giữ, thêm, đổi).
+
+PHẦN E. Triển khai trên WinForms:
+1. Chia 3–5 giai đoạn nhỏ. Mỗi giai đoạn: mục tiêu, tệp và vị trí cần sửa (file:dòng), công sức (S ≤ 1 ngày / M ≤ 1 tuần / L > 1 tuần), rủi ro (nháy hình khi vẽ lại, DPI, hiệu năng canvas khi ảnh lớn), cách kiểm tra.
+2. Mã mẫu C# 5: Theme.cs mới với bộ token màu và cỡ ở PHẦN D, và một control tùy biến dùng lại nhiều nơi (ví dụ nút công cụ có biểu tượng, nhãn và trạng thái bật).
+
+PHẦN F. Tối đa 5 câu hỏi cho chủ dự án, chỉ hỏi điều ảnh hưởng tới thiết kế mà ảnh và mã không trả lời được.
+
+Nếu câu trả lời quá dài: trả hết phần A, B, C, D trước, cuối cùng ghi "CÒN TIẾP — gõ 'tiếp' để xem phần E–F" và dừng lại.

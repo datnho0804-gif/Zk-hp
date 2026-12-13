@@ -1,0 +1,1912 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  BarChart3,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ChevronUp,
+  Copy,
+  Crosshair,
+  Download,
+  Eye,
+  EyeOff,
+  FileCode2,
+  FlaskConical,
+  FolderOpen,
+  Grid,
+  Keyboard,
+  Layers,
+  MessageSquare,
+  Moon,
+  MousePointer2,
+  RotateCw,
+  ScanSearch,
+  Scissors,
+  ShieldAlert,
+  SlidersHorizontal,
+  Sparkles,
+  Square,
+  Sun,
+  SunMedium,
+  Tag,
+  Trash2,
+  Wand2,
+} from 'lucide-react';
+import {
+  DEFAULT_SIMULATION_PARAMS,
+  type AiReviewItem,
+  type AnnotationBox,
+  type BackgroundRoiModel,
+  type DetectionResult,
+  type ExportFormat,
+  type GoodSample,
+  type ImageFrame,
+  type Rect,
+  type RgbnMode,
+  type SimulationParams,
+  type ToolMode,
+} from './vision/types';
+import { generateSyntheticX600Frame } from './vision/x600Generator';
+import { learnBackgroundModel } from './vision/backgroundModel';
+import {
+  buildMaskPreviewRgba,
+  computeIoU,
+  pickObjectInRegion,
+  segmentImage,
+} from './vision/segmentation';
+import { calibrateGoodSampleModel, runAnomalyDetection } from './vision/anomalyDetector';
+import { addFeaturePoint, moveBoxClamped, rotateBox } from './vision/boxOperations';
+import { CanvasViewport } from './components/CanvasViewport';
+import { AnomalySetupPanel } from './components/AnomalySetupPanel';
+import { CloudAiDrawer } from './components/CloudAiDrawer';
+import { BottomInfoBar } from './components/BottomInfoBar';
+import {
+  BenchmarkQaSheet,
+  ExportSheet,
+  GoodSamplesSheet,
+  ShortcutsSheet,
+} from './components/ModalsAndSheets';
+import { SimulationModal } from './components/SimulationModal';
+import {
+  BatchEditModal,
+  BndBoxGridModal,
+  CropMaterialsModal,
+  StatisticsModal,
+} from './components/ToolsModals';
+import { AuditReportModal } from './components/AuditReportModal';
+
+const DEFAULT_CLASSES = ['Tot', 'Loi', 'TapChat', '1_tap_chat'];
+const UI_PREFS_KEY = 'vietlabel_33_ui_prefs';
+const EXPORT_FORMATS: ExportFormat[] = ['PascalVOC', 'YOLO', 'YOLO-OBB', 'CreateML'];
+const RGBN_MODES: RgbnMode[] = ['RGB', 'NRG', 'NGB', 'NRB'];
+
+function cropRegionToDataUrl(
+  rgba: Uint8ClampedArray,
+  width: number,
+  height: number,
+  rect: Rect,
+  upscale = 2,
+): string {
+  const pad = 8;
+  const x0 = Math.max(0, Math.floor(rect.x - pad));
+  const y0 = Math.max(0, Math.floor(rect.y - pad));
+  const x1 = Math.min(width, Math.ceil(rect.x + rect.w + pad));
+  const y1 = Math.min(height, Math.ceil(rect.y + rect.h + pad));
+  const cw = Math.max(1, x1 - x0);
+  const ch = Math.max(1, y1 - y0);
+
+  const srcCanvas = document.createElement('canvas');
+  srcCanvas.width = cw;
+  srcCanvas.height = ch;
+  const sCtx = srcCanvas.getContext('2d');
+  if (!sCtx) return '';
+
+  const cropRgba = new Uint8ClampedArray(cw * ch * 4);
+  for (let y = 0; y < ch; y++) {
+    const srcStart = ((y0 + y) * width + x0) * 4;
+    cropRgba.set(rgba.subarray(srcStart, srcStart + cw * 4), y * cw * 4);
+  }
+  sCtx.putImageData(new ImageData(cropRgba, cw, ch), 0, 0);
+
+  if (upscale <= 1) return srcCanvas.toDataURL('image/png');
+
+  const outCanvas = document.createElement('canvas');
+  outCanvas.width = Math.min(480, Math.round(cw * upscale));
+  outCanvas.height = Math.min(480, Math.round(ch * upscale));
+  const oCtx = outCanvas.getContext('2d');
+  if (!oCtx) return srcCanvas.toDataURL('image/png');
+  oCtx.imageSmoothingEnabled = true;
+  oCtx.drawImage(srcCanvas, 0, 0, outCanvas.width, outCanvas.height);
+  return outCanvas.toDataURL('image/png');
+}
+
+function frameToDownscaledDataUrl(rgba: Uint8ClampedArray, width: number, height: number): string {
+  const srcCanvas = document.createElement('canvas');
+  srcCanvas.width = width;
+  srcCanvas.height = height;
+  const sCtx = srcCanvas.getContext('2d');
+  if (!sCtx) return '';
+  sCtx.putImageData(new ImageData(new Uint8ClampedArray(rgba), width, height), 0, 0);
+
+  const maxW = 1024;
+  const scale = width > maxW ? maxW / width : 1;
+  const out = document.createElement('canvas');
+  out.width = Math.round(width * scale);
+  out.height = Math.round(height * scale);
+  const oCtx = out.getContext('2d');
+  if (!oCtx) return srcCanvas.toDataURL('image/png');
+  oCtx.drawImage(srcCanvas, 0, 0, out.width, out.height);
+  return out.toDataURL('image/png');
+}
+
+function loadInitialFrames(): ImageFrame[] {
+  const presets: ('frame1' | 'frame2' | 'goodBatch')[] = ['frame1', 'frame2', 'goodBatch'];
+  return presets.map((p) => {
+    const syn = generateSyntheticX600Frame(p);
+    return {
+      id: syn.id,
+      name: syn.name,
+      width: syn.width,
+      height: syn.height,
+      isSynthetic: true,
+      description: syn.description,
+      groundTruth: syn.groundTruth,
+      rgba: syn.rgba,
+      boxes: [],
+      verified: false,
+      dirty: false,
+    };
+  });
+}
+
+function readUiPrefs() {
+  try {
+    const raw = localStorage.getItem(UI_PREFS_KEY);
+    if (!raw) return null;
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+
+export default function App() {
+  const savedPrefs = useMemo(() => readUiPrefs(), []);
+
+  const [darkMode, setDarkMode] = useState<boolean>(() => Boolean(savedPrefs?.darkMode));
+  const [frames, setFrames] = useState<ImageFrame[]>(() => loadInitialFrames());
+  const [activeFrameId, setActiveFrameId] = useState<string>('x600-frame-1');
+  const [classes, setClasses] = useState<string[]>(DEFAULT_CLASSES);
+
+  const [toolMode, setToolMode] = useState<ToolMode>('select');
+  const [selectedBoxId, setSelectedBoxId] = useState<string | null>(null);
+  const [defaultLabel, setDefaultLabel] = useState<string>('1_tap_chat');
+  const [useDefaultLabel, setUseDefaultLabel] = useState<boolean>(true);
+  const [maxXyPoints, setMaxXyPoints] = useState<number>(3);
+  const [exportFormat, setExportFormat] = useState<ExportFormat>('PascalVOC');
+
+  // Display Controls (Brightness / Gamma / RGBN / Labels / Visibility / Squares)
+  const [brightness, setBrightness] = useState<number>(100);
+  const [gamma, setGamma] = useState<number>(1.0);
+  const [rgbnMode, setRgbnMode] = useState<RgbnMode>('RGB');
+  const [displayLabels, setDisplayLabels] = useState<boolean>(true);
+  const [hideAllBoxes, setHideAllBoxes] = useState<boolean>(false);
+  const [drawSquares, setDrawSquares] = useState<boolean>(false);
+  const [displayPopoverOpen, setDisplayPopoverOpen] = useState<boolean>(false);
+
+  // 3.3 Anomaly Setup State
+  const [anomalyOpen, setAnomalyOpen] = useState<boolean>(false);
+  const [bgModel, setBgModel] = useState<BackgroundRoiModel | null>(null);
+  const [bgMargin, setBgMargin] = useState<number>(14);
+  const [showMaskPreview, setShowMaskPreview] = useState<boolean>(false);
+  const [goodSamples, setGoodSamples] = useState<GoodSample[]>([]);
+  const [defectLabel, setDefectLabel] = useState<string>('1_tap_chat');
+  const [useObb, setUseObb] = useState<boolean>(true);
+  const [ignoreEdge, setIgnoreEdge] = useState<boolean>(true);
+  const [thresholdMode, setThresholdMode] = useState<'auto' | 'manual'>('auto');
+  const [manualSigma, setManualSigma] = useState<number>(4.5);
+  const [lastDetection, setLastDetection] = useState<DetectionResult | null>(null);
+  const [batchProgress, setBatchProgress] = useState<{
+    running: boolean;
+    current: number;
+    total: number;
+    fileName: string;
+  } | null>(null);
+  const batchCancelRef = useRef(false);
+
+  // Simulation & SVM state
+  const [simParams, setSimParams] = useState<SimulationParams>(DEFAULT_SIMULATION_PARAMS);
+  const [simModalOpen, setSimModalOpen] = useState<boolean>(false);
+
+  // Tools modals & Batch Undo snapshot
+  const [gridModalOpen, setGridModalOpen] = useState<boolean>(false);
+  const [statsModalOpen, setStatsModalOpen] = useState<boolean>(false);
+  const [batchEditOpen, setBatchEditOpen] = useState<boolean>(false);
+  const [cropModalOpen, setCropModalOpen] = useState<boolean>(false);
+  const [auditModalOpen, setAuditModalOpen] = useState<boolean>(false);
+  const [batchUndoSnapshot, setBatchUndoSnapshot] = useState<ImageFrame[] | null>(null);
+
+  // 3.3 Cloud AI State
+  const [aiDrawerOpen, setAiDrawerOpen] = useState<boolean>(false);
+  const [aiMode, setAiMode] = useState<'ask' | 'review'>('ask');
+  const [hasConfirmedExternalSend, setHasConfirmedExternalSend] = useState<boolean>(false);
+
+  // 3.2 Layout & Bottom Info Bar State
+  const [bottomBarVisible, setBottomBarVisible] = useState<boolean>(() =>
+    savedPrefs?.bottomBarVisible !== undefined ? Boolean(savedPrefs.bottomBarVisible) : true,
+  );
+  const [collapsedCols, setCollapsedCols] = useState<{
+    props: boolean;
+    boxes: boolean;
+    files: boolean;
+  }>(() => savedPrefs?.collapsedCols ?? { props: false, boxes: false, files: false });
+  const [showZoomOverlay, setShowZoomOverlay] = useState<boolean>(true);
+  const [fileFilter, setFileFilter] = useState<string>('');
+
+  // Status bar & utility sheets
+  const [statusMessage, setStatusMessage] = useState<string>(
+    'VietLabel 3.3 sẵn sàng · Toàn bộ công cụ Mẫu lạ, Mô phỏng/SVM, Xem lưới, Thống kê & Rà soát C# 3.3 đã hoạt động',
+  );
+  const [cursorPos, setCursorPos] = useState<{ x: number; y: number } | null>(null);
+  const [zoomPercent, setZoomPercent] = useState<number>(100);
+  const [zoomTrigger, setZoomTrigger] = useState<
+    { type: 'in' | 'out' | 'fit' | 'actual'; seq: number } | undefined
+  >(undefined);
+
+  const [goodSamplesModalOpen, setGoodSamplesModalOpen] = useState(false);
+  const [exportSheetOpen, setExportSheetOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [benchmarkOpen, setBenchmarkOpen] = useState(false);
+
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', darkMode);
+  }, [darkMode]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        UI_PREFS_KEY,
+        JSON.stringify({ darkMode, bottomBarVisible, collapsedCols }),
+      );
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [darkMode, bottomBarVisible, collapsedCols]);
+
+  const filteredFrames = useMemo(
+    () =>
+      frames.filter((f) => f.name.toLowerCase().includes(fileFilter.trim().toLowerCase())),
+    [frames, fileFilter],
+  );
+
+  const activeFrameIndex = frames.findIndex((f) => f.id === activeFrameId);
+  const activeFrame = frames[activeFrameIndex] ?? frames[0] ?? null;
+
+  const selectedBox = useMemo(
+    () => activeFrame?.boxes.find((b) => b.id === selectedBoxId) ?? null,
+    [activeFrame, selectedBoxId],
+  );
+
+  const modelStats = useMemo(() => calibrateGoodSampleModel(goodSamples), [goodSamples]);
+
+  const goodSamplesOnFrame = useMemo(() => {
+    if (!anomalyOpen || !activeFrame) return [];
+    return goodSamples.filter((s) => s.imageId === activeFrame.id);
+  }, [anomalyOpen, activeFrame, goodSamples]);
+
+  const activeSegmentation = useMemo(() => {
+    if (!activeFrame || !activeFrame.rgba) return null;
+    if (!showMaskPreview && toolMode !== 'pickGoodSample' && toolMode !== 'quickClick') {
+      return null;
+    }
+    return segmentImage(activeFrame.rgba, activeFrame.width, activeFrame.height, bgModel, {
+      ignoreEdge,
+    });
+  }, [activeFrame, bgModel, ignoreEdge, showMaskPreview, toolMode]);
+
+  const maskPreviewRgba = useMemo(() => {
+    if (!showMaskPreview || !activeSegmentation || !activeFrame) return null;
+    return buildMaskPreviewRgba(activeSegmentation, activeFrame.width, activeFrame.height);
+  }, [showMaskPreview, activeSegmentation, activeFrame]);
+
+  const updateFrame = useCallback(
+    (frameId: string, updater: (prev: ImageFrame) => ImageFrame) => {
+      setFrames((prev) => prev.map((f) => (f.id === frameId ? updater(f) : f)));
+    },
+    [],
+  );
+
+  // FIXES C# P1-3: Prev/Next strictly navigates within filteredFrames!
+  const goPrevFrame = useCallback(() => {
+    const list = filteredFrames.length > 0 ? filteredFrames : frames;
+    if (list.length <= 1) return;
+    const idx = list.findIndex((f) => f.id === activeFrameId);
+    const prevIdx = idx <= 0 ? list.length - 1 : idx - 1;
+    setActiveFrameId(list[prevIdx].id);
+    setSelectedBoxId(null);
+  }, [filteredFrames, frames, activeFrameId]);
+
+  const goNextFrame = useCallback(() => {
+    const list = filteredFrames.length > 0 ? filteredFrames : frames;
+    if (list.length <= 1) return;
+    const idx = list.findIndex((f) => f.id === activeFrameId);
+    const nextIdx = idx < 0 || idx >= list.length - 1 ? 0 : idx + 1;
+    setActiveFrameId(list[nextIdx].id);
+    setSelectedBoxId(null);
+  }, [filteredFrames, frames, activeFrameId]);
+
+  const handleUploadImages = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const fileList = e.target.files;
+    if (!fileList || fileList.length === 0) return;
+
+    const loaded: ImageFrame[] = [];
+    for (const file of Array.from(fileList)) {
+      const url = URL.createObjectURL(file);
+      try {
+        const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+          const el = new Image();
+          el.onload = () => resolve(el);
+          el.onerror = reject;
+          el.src = url;
+        });
+        const c = document.createElement('canvas');
+        c.width = img.naturalWidth;
+        c.height = img.naturalHeight;
+        const ctx = c.getContext('2d');
+        if (!ctx) continue;
+        ctx.drawImage(img, 0, 0);
+        const imgData = ctx.getImageData(0, 0, c.width, c.height);
+        loaded.push({
+          id: `upload-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          name: file.name,
+          width: c.width,
+          height: c.height,
+          isSynthetic: false,
+          rgba: imgData.data,
+          boxes: [],
+          verified: false,
+          dirty: false,
+        });
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+    }
+
+    if (loaded.length > 0) {
+      setFrames((prev) => [...loaded, ...prev]);
+      setActiveFrameId(loaded[0].id);
+      setSelectedBoxId(null);
+      setStatusMessage(`Đã nạp ${loaded.length} ảnh mới từ máy (${loaded[0].name}).`);
+    }
+    e.target.value = '';
+  };
+
+  // Step 1: Finish drawing Khung Nền (stores raw 0.5-99.5% bounds; changing margin never re-samples wrong frame!)
+  const handleFinishBgRoi = useCallback(
+    (rect: Rect) => {
+      if (!activeFrame || !activeFrame.rgba) return;
+      if (rect.w < 8 || rect.h < 8) {
+        setStatusMessage('Khung Nền cần tối thiểu 8×8 px. Kéo khung lớn hơn trên băng tải trống.');
+        return;
+      }
+      try {
+        const model = learnBackgroundModel(
+          activeFrame.rgba,
+          activeFrame.width,
+          activeFrame.height,
+          rect,
+          bgMargin,
+          activeFrame.id,
+        );
+        setBgModel(model);
+        setToolMode('select');
+        setStatusMessage(
+          `Đã học Khung Nền 6 kênh (${model.roi.w}×${model.roi.h} px, biên ±${model.margin}). Chỉnh biên an toàn không bị học nhầm khi chuyển ảnh.`,
+        );
+      } catch (err) {
+        setStatusMessage(err instanceof Error ? err.message : 'Lỗi học Khung Nền.');
+      }
+    },
+    [activeFrame, bgMargin],
+  );
+
+  const handleChangeBgMargin = useCallback((nextMargin: number) => {
+    setBgMargin(nextMargin);
+    setBgModel((prev) => (prev ? { ...prev, margin: nextMargin } : null));
+  }, []);
+
+  // Step 2: Pick Good Sample
+  const handlePickGoodSample = useCallback(
+    (region: Rect) => {
+      if (!activeFrame || !activeFrame.rgba) return;
+      const seg =
+        activeSegmentation ??
+        segmentImage(activeFrame.rgba, activeFrame.width, activeFrame.height, bgModel, {
+          ignoreEdge,
+        });
+      const picked = pickObjectInRegion(seg, activeFrame.rgba, activeFrame.width, activeFrame.height, region);
+      if (!picked) {
+        setStatusMessage('Không tìm thấy hạt tiền cảnh tại vùng vừa chọn.');
+        return;
+      }
+      const duplicate = goodSamples.some(
+        (s) => s.imageId === activeFrame.id && computeIoU(s.rect, picked.rect) > 0.5,
+      );
+      if (duplicate) {
+        setStatusMessage('Mẫu Tốt này đã được học trước đó (trùng IoU > 0,5).');
+        return;
+      }
+      const thumb = cropRegionToDataUrl(
+        activeFrame.rgba,
+        activeFrame.width,
+        activeFrame.height,
+        picked.rect,
+        1.5,
+      );
+      setGoodSamples((prev) => [
+        ...prev,
+        {
+          id: `gs-${Date.now()}-${prev.length + 1}`,
+          index: prev.length + 1,
+          imageId: activeFrame.id,
+          rect: picked.rect,
+          centroid: picked.centroid,
+          features: picked.features,
+          thumbnailDataUrl: thumb,
+        },
+      ]);
+      setStatusMessage(
+        `Đã học mẫu Tốt #${goodSamples.length + 1} (chỉ dùng để học, không xuất nhãn).`,
+      );
+    },
+    [activeFrame, activeSegmentation, bgModel, ignoreEdge, goodSamples],
+  );
+
+  // Learn all good samples on current image with IoU > 0.5 dedup (fixes C# P1-3)
+  const handleLearnAllGoodOnCurrent = useCallback(() => {
+    if (!activeFrame || !activeFrame.rgba) return;
+    if (!bgModel) {
+      setStatusMessage('Hãy vẽ Bước 1 · Khung Nền trên băng tải trống trước khi học mẫu Tốt.');
+      return;
+    }
+    const seg = segmentImage(activeFrame.rgba, activeFrame.width, activeFrame.height, bgModel, {
+      ignoreEdge,
+    });
+    let added = 0;
+    const nextList = [...goodSamples];
+    for (const cand of seg.candidates) {
+      if (
+        nextList.some((s) => s.imageId === activeFrame.id && computeIoU(s.rect, cand.rect) > 0.5)
+      ) {
+        continue;
+      }
+      const thumb = cropRegionToDataUrl(
+        activeFrame.rgba,
+        activeFrame.width,
+        activeFrame.height,
+        cand.rect,
+        1.5,
+      );
+      nextList.push({
+        id: `gs-${activeFrame.id}-${cand.id}-${Date.now()}`,
+        index: nextList.length + 1,
+        imageId: activeFrame.id,
+        rect: cand.rect,
+        centroid: cand.centroid,
+        features: cand.features,
+        thumbnailDataUrl: thumb,
+      });
+      added++;
+    }
+    setGoodSamples(nextList);
+    setStatusMessage(
+      added > 0
+        ? `Đã học thêm ${added} mẫu Tốt từ ${activeFrame.name} (tổng ${nextList.length} mẫu).`
+        : `Tất cả hạt trên ${activeFrame.name} đã có trong bộ mẫu Tốt (đã lọc trùng IoU > 0,5).`,
+    );
+  }, [activeFrame, bgModel, ignoreEdge, goodSamples]);
+
+  // Step 3: Anomaly Detection
+  const handleDetectCurrent = useCallback(() => {
+    if (!activeFrame || !activeFrame.rgba || !bgModel) return;
+    const trimmedLabel = defectLabel.trim() || '1_tap_chat';
+    if (!classes.includes(trimmedLabel)) {
+      setClasses((prev) => [...prev, trimmedLabel]);
+    }
+    try {
+      const result = runAnomalyDetection({
+        imageId: activeFrame.id,
+        rgba: activeFrame.rgba,
+        width: activeFrame.width,
+        height: activeFrame.height,
+        bgModel,
+        goodSamples,
+        existingBoxes: activeFrame.boxes,
+        defectLabel: trimmedLabel,
+        useObb,
+        ignoreEdge,
+        thresholdMode,
+        manualSigma,
+      });
+      setLastDetection(result);
+      if (result.newBoxes.length > 0) {
+        updateFrame(activeFrame.id, (prev) => ({
+          ...prev,
+          boxes: [...prev.boxes, ...result.newBoxes],
+          dirty: true,
+        }));
+        setSelectedBoxId(result.newBoxes[0].id);
+      }
+      setStatusMessage(
+        `Phát hiện ${result.newBoxes.length} mẫu lỗi (${trimmedLabel}) trên ${activeFrame.name} · Ngưỡng ${result.thresholdUsed.toFixed(2)}σ · Bỏ ${result.rejectedEdgeCount} vật chạm mép.`,
+      );
+    } catch (err) {
+      setStatusMessage(err instanceof Error ? err.message : 'Lỗi phát hiện mẫu khác thường.');
+    }
+  }, [
+    activeFrame,
+    bgModel,
+    defectLabel,
+    classes,
+    goodSamples,
+    useObb,
+    ignoreEdge,
+    thresholdMode,
+    manualSigma,
+    updateFrame,
+  ]);
+
+  const handleDetectBatch = useCallback(async () => {
+    if (!bgModel || goodSamples.length < 10) return;
+    batchCancelRef.current = false;
+    const trimmedLabel = defectLabel.trim() || '1_tap_chat';
+    if (!classes.includes(trimmedLabel)) {
+      setClasses((prev) => [...prev, trimmedLabel]);
+    }
+    let totalNew = 0;
+    for (let i = 0; i < frames.length; i++) {
+      if (batchCancelRef.current) break;
+      const f = frames[i];
+      setBatchProgress({ running: true, current: i + 1, total: frames.length, fileName: f.name });
+      await new Promise((r) => setTimeout(r, 80));
+      if (batchCancelRef.current || !f.rgba) break;
+      const res = runAnomalyDetection({
+        imageId: f.id,
+        rgba: f.rgba,
+        width: f.width,
+        height: f.height,
+        bgModel,
+        goodSamples,
+        existingBoxes: f.boxes,
+        defectLabel: trimmedLabel,
+        useObb,
+        ignoreEdge,
+        thresholdMode,
+        manualSigma,
+      });
+      totalNew += res.newBoxes.length;
+      if (res.newBoxes.length > 0) {
+        updateFrame(f.id, (prev) => ({
+          ...prev,
+          boxes: [...prev.boxes, ...res.newBoxes],
+          dirty: true,
+        }));
+      }
+      if (f.id === activeFrameId) setLastDetection(res);
+    }
+    setBatchProgress(null);
+    setStatusMessage(
+      batchCancelRef.current
+        ? `Đã dừng phát hiện hàng loạt (thêm ${totalNew} khung lỗi).`
+        : `Hoàn tất quét ${frames.length} ảnh: phát hiện tổng cộng ${totalNew} khung lỗi (${trimmedLabel}).`,
+    );
+  }, [
+    bgModel,
+    goodSamples,
+    defectLabel,
+    classes,
+    frames,
+    useObb,
+    ignoreEdge,
+    thresholdMode,
+    manualSigma,
+    updateFrame,
+    activeFrameId,
+  ]);
+
+  // Box operations
+  const handleUpdateBox = useCallback(
+    (updated: AnnotationBox) => {
+      if (!activeFrame) return;
+      updateFrame(activeFrame.id, (prev) => ({
+        ...prev,
+        boxes: prev.boxes.map((b) => (b.id === updated.id ? updated : b)),
+        dirty: true,
+      }));
+    },
+    [activeFrame, updateFrame],
+  );
+
+  const handleCreateRectBox = useCallback(
+    (rect: Rect, asObb: boolean) => {
+      if (!activeFrame) return;
+      const label = useDefaultLabel ? defaultLabel : classes[0] || 'Loi';
+      const box: AnnotationBox = {
+        id: `box-${Date.now().toString(36)}`,
+        label,
+        rect,
+        obb: asObb
+          ? [
+              [rect.x, rect.y],
+              [rect.x + rect.w, rect.y],
+              [rect.x + rect.w, rect.y + rect.h],
+              [rect.x, rect.y + rect.h],
+            ]
+          : undefined,
+        angleDeg: asObb ? 0 : undefined,
+        source: 'manual',
+        visible: true,
+      };
+      updateFrame(activeFrame.id, (prev) => ({
+        ...prev,
+        boxes: [...prev.boxes, box],
+        dirty: true,
+      }));
+      setSelectedBoxId(box.id);
+      setStatusMessage(`Đã tạo khung ${label} (${rect.w}×${rect.h} px).`);
+    },
+    [activeFrame, useDefaultLabel, defaultLabel, classes, updateFrame],
+  );
+
+  const handleQuickClick = useCallback(
+    (x: number, y: number) => {
+      if (!activeFrame || !activeFrame.rgba) return;
+      const seg =
+        activeSegmentation ??
+        segmentImage(activeFrame.rgba, activeFrame.width, activeFrame.height, bgModel, {
+          ignoreEdge,
+        });
+      const hit = pickObjectInRegion(seg, activeFrame.rgba, activeFrame.width, activeFrame.height, {
+        x,
+        y,
+        w: 2,
+        h: 2,
+      });
+      if (!hit) {
+        setStatusMessage('Không tách được vật thể tại điểm nhấp (Q).');
+        return;
+      }
+      const label = useDefaultLabel ? defaultLabel : 'Loi';
+      const box: AnnotationBox = {
+        id: `quick-${Date.now().toString(36)}`,
+        label,
+        rect: hit.rect,
+        obb: useObb ? hit.obb : undefined,
+        angleDeg: useObb ? Number(hit.angleDeg.toFixed(1)) : undefined,
+        source: 'quick',
+        visible: true,
+      };
+      updateFrame(activeFrame.id, (prev) => ({
+        ...prev,
+        boxes: [...prev.boxes, box],
+        dirty: true,
+      }));
+      setSelectedBoxId(box.id);
+      setStatusMessage(
+        `Nhấp tạo khung (Q) thành công cho vật tại (${Math.round(hit.centroid.x)}, ${Math.round(hit.centroid.y)}).`,
+      );
+    },
+    [activeFrame, activeSegmentation, bgModel, ignoreEdge, useDefaultLabel, defaultLabel, useObb, updateFrame],
+  );
+
+  const handleAddFeaturePoint = useCallback(
+    (boxId: string, x: number, y: number) => {
+      if (!activeFrame) return;
+      const target = activeFrame.boxes.find((b) => b.id === boxId);
+      if (!target) return;
+      const res = addFeaturePoint(target, x, y, maxXyPoints);
+      if (!res.ok) {
+        setStatusMessage(res.reason);
+        return;
+      }
+      handleUpdateBox(res.box);
+      setStatusMessage(
+        `Đã chấm điểm XY #${res.box.featurePoints?.length ?? 1} (${Math.round(x)}, ${Math.round(y)}) trong khung ${target.label}.`,
+      );
+    },
+    [activeFrame, maxXyPoints, handleUpdateBox],
+  );
+
+  const handleDuplicateBox = useCallback(
+    (boxId: string) => {
+      if (!activeFrame) return;
+      const orig = activeFrame.boxes.find((b) => b.id === boxId);
+      if (!orig) return;
+      const shifted = moveBoxClamped(orig, 16, 16, activeFrame.width, activeFrame.height);
+      const copy: AnnotationBox = {
+        ...shifted,
+        id: `dup-${Date.now().toString(36)}`,
+        source: 'manual',
+      };
+      updateFrame(activeFrame.id, (prev) => ({
+        ...prev,
+        boxes: [...prev.boxes, copy],
+        dirty: true,
+      }));
+      setSelectedBoxId(copy.id);
+      setStatusMessage(`Đã nhân bản khung ${orig.label}.`);
+    },
+    [activeFrame, updateFrame],
+  );
+
+  const handleRotateSelectedBox = useCallback(
+    (deltaDeg: number) => {
+      if (!selectedBox) return;
+      const nextAngle = (selectedBox.angleDeg ?? 0) + deltaDeg;
+      const rotated = rotateBox(selectedBox, nextAngle);
+      handleUpdateBox(rotated);
+      setStatusMessage(`Đã xoay khung ${selectedBox.label} tới góc ${rotated.angleDeg}°.`);
+    },
+    [selectedBox, handleUpdateBox],
+  );
+
+  const handleTeachBoxAsGood = useCallback(
+    (box: AnnotationBox) => {
+      if (!activeFrame || !activeFrame.rgba) return;
+      const seg = segmentImage(activeFrame.rgba, activeFrame.width, activeFrame.height, bgModel, {
+        ignoreEdge: false,
+      });
+      const obj = pickObjectInRegion(
+        seg,
+        activeFrame.rgba,
+        activeFrame.width,
+        activeFrame.height,
+        box.rect,
+      );
+      if (obj) {
+        const thumb = cropRegionToDataUrl(
+          activeFrame.rgba,
+          activeFrame.width,
+          activeFrame.height,
+          obj.rect,
+          1.5,
+        );
+        setGoodSamples((prev) => [
+          ...prev,
+          {
+            id: `gs-teach-${Date.now()}`,
+            index: prev.length + 1,
+            imageId: activeFrame.id,
+            rect: obj.rect,
+            centroid: obj.centroid,
+            features: obj.features,
+            thumbnailDataUrl: thumb,
+          },
+        ]);
+      }
+      updateFrame(activeFrame.id, (prev) => ({
+        ...prev,
+        boxes: prev.boxes.filter((b) => b.id !== box.id),
+        dirty: true,
+      }));
+      if (selectedBoxId === box.id) setSelectedBoxId(null);
+      setStatusMessage('Đã học mẫu báo nhầm làm Mẫu Tốt và xóa khung khỏi ảnh.');
+    },
+    [activeFrame, bgModel, updateFrame, selectedBoxId],
+  );
+
+  // Batch edit with Undo
+  const handleExecuteBatchEdit = useCallback(
+    (opts: {
+      scope: 'all' | 'current';
+      action: 'rename' | 'delete';
+      sourceLabel: string;
+      targetLabel: string;
+    }) => {
+      const src = opts.sourceLabel.trim();
+      const dst = opts.targetLabel.trim();
+      if (!src) return 'Vui lòng nhập tên nhãn nguồn.';
+      if (opts.action === 'rename' && !dst) return 'Vui lòng nhập tên nhãn mới.';
+
+      setBatchUndoSnapshot(frames.map((f) => ({ ...f, boxes: f.boxes.map((b) => ({ ...b })) })));
+      let affected = 0;
+
+      setFrames((prev) =>
+        prev.map((f) => {
+          if (opts.scope === 'current' && f.id !== activeFrameId) return f;
+          if (opts.action === 'delete') {
+            const nextBoxes = f.boxes.filter((b) => {
+              if (b.label === src) {
+                affected++;
+                return false;
+              }
+              return true;
+            });
+            return nextBoxes.length !== f.boxes.length
+              ? { ...f, boxes: nextBoxes, dirty: true }
+              : f;
+          }
+          let changed = false;
+          const nextBoxes = f.boxes.map((b) => {
+            if (b.label === src) {
+              affected++;
+              changed = true;
+              return { ...b, label: dst };
+            }
+            return b;
+          });
+          return changed ? { ...f, boxes: nextBoxes, dirty: true } : f;
+        }),
+      );
+
+      if (opts.action === 'rename' && dst && !classes.includes(dst)) {
+        setClasses((prev) => [...prev, dst]);
+      }
+
+      const summary =
+        opts.action === 'delete'
+          ? `Đã xóa ${affected} khung mang nhãn "${src}".`
+          : `Đã đổi ${affected} khung từ "${src}" sang "${dst}".`;
+      setStatusMessage(summary);
+      return summary;
+    },
+    [frames, activeFrameId, classes],
+  );
+
+  // Cloud AI previews & endpoints
+  const aiTargetPreview = useMemo(() => {
+    if (!aiDrawerOpen || !activeFrame || !activeFrame.rgba) return null;
+    if (selectedBox) {
+      return cropRegionToDataUrl(
+        activeFrame.rgba,
+        activeFrame.width,
+        activeFrame.height,
+        selectedBox.rect,
+        3,
+      );
+    }
+    return frameToDownscaledDataUrl(activeFrame.rgba, activeFrame.width, activeFrame.height);
+  }, [aiDrawerOpen, activeFrame, selectedBox]);
+
+  const aiReferencePreviews = useMemo(() => {
+    if (!aiDrawerOpen || !activeFrame || !activeFrame.rgba) return [];
+    const sameFrameGoods = goodSamples.filter(
+      (s) => s.imageId === activeFrame.id && s.thumbnailDataUrl,
+    );
+    const chosen = (sameFrameGoods.length > 0 ? sameFrameGoods : goodSamples)
+      .filter((s) => s.thumbnailDataUrl)
+      .slice(0, 2);
+    return chosen.map((s) => s.thumbnailDataUrl as string);
+  }, [aiDrawerOpen, activeFrame, goodSamples]);
+
+  const handleAskCloudAi = useCallback(
+    async (question: string, history: { role: 'user' | 'ai'; text: string }[]) => {
+      if (!aiTargetPreview || !activeFrame) throw new Error('Không có ảnh đang mở để gửi AI.');
+      const res = await fetch('/api/ai/ask', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          targetImageBase64: aiTargetPreview,
+          referenceImagesBase64: aiReferencePreviews,
+          question,
+          history,
+          contextInfo: selectedBox
+            ? `Ảnh ${activeFrame.name}, khung đang chọn nhãn "${selectedBox.label}", kích thước ${Math.round(selectedBox.rect.w)}×${Math.round(selectedBox.rect.h)} px.`
+            : `Toàn bộ ảnh ${activeFrame.name} (${activeFrame.width}×${activeFrame.height} px), ${activeFrame.boxes.length} khung nhãn.`,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Lỗi phản hồi từ máy chủ AI.');
+      return String(data.answer ?? '');
+    },
+    [aiTargetPreview, aiReferencePreviews, activeFrame, selectedBox],
+  );
+
+  const handleRunReviewAll = useCallback(async (): Promise<AiReviewItem[]> => {
+    if (!activeFrame || !activeFrame.rgba || activeFrame.boxes.length === 0) {
+      throw new Error('Ảnh hiện tại chưa có khung nhãn nào để AI duyệt lại.');
+    }
+    const items = activeFrame.boxes.slice(0, 12).map((b) => ({
+      boxId: b.id,
+      currentLabel: b.label,
+      cropBase64: cropRegionToDataUrl(
+        activeFrame.rgba as Uint8ClampedArray,
+        activeFrame.width,
+        activeFrame.height,
+        b.rect,
+        2.5,
+      ),
+    }));
+    const res = await fetch('/api/ai/review', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ items, referenceImagesBase64: aiReferencePreviews, classes }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Lỗi khi AI duyệt khung.');
+    const rawReviews: Array<{
+      boxId: string;
+      suggestedLabel: string;
+      confidence: number;
+      reason: string;
+    }> = Array.isArray(data.reviews) ? data.reviews : [];
+    return rawReviews.map((r) => {
+      const orig = activeFrame.boxes.find((b) => b.id === r.boxId);
+      const currentLabel = orig?.label ?? '';
+      return {
+        boxId: r.boxId,
+        currentLabel,
+        suggestedLabel: r.suggestedLabel,
+        confidence: r.confidence,
+        reason: r.reason,
+        selected: currentLabel !== r.suggestedLabel,
+      };
+    });
+  }, [activeFrame, aiReferencePreviews, classes]);
+
+  // Global keyboard shortcuts
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const isInput =
+        e.target instanceof HTMLInputElement ||
+        e.target instanceof HTMLTextAreaElement ||
+        e.target instanceof HTMLSelectElement;
+
+      if (e.key === 'F9') {
+        e.preventDefault();
+        setBottomBarVisible((v) => !v);
+        return;
+      }
+      if (e.ctrlKey && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setAiDrawerOpen(false);
+        setAnomalyOpen((prev) => {
+          if (prev) setToolMode('select');
+          return !prev;
+        });
+        return;
+      }
+      if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'j') {
+        e.preventDefault();
+        setAnomalyOpen(false);
+        setAiMode('review');
+        setAiDrawerOpen(true);
+        return;
+      }
+      if (e.ctrlKey && e.key.toLowerCase() === 'j') {
+        e.preventDefault();
+        setAnomalyOpen(false);
+        setAiMode('ask');
+        setAiDrawerOpen(true);
+        return;
+      }
+      if (e.ctrlKey && e.key.toLowerCase() === 'd' && selectedBoxId) {
+        e.preventDefault();
+        handleDuplicateBox(selectedBoxId);
+        return;
+      }
+      if (e.ctrlKey && e.key.toLowerCase() === 'h') {
+        e.preventDefault();
+        setHideAllBoxes((v) => !v);
+        return;
+      }
+      if (e.ctrlKey && e.key === '0') {
+        e.preventDefault();
+        setZoomTrigger({ type: 'fit', seq: Date.now() });
+        return;
+      }
+      if (e.ctrlKey && e.key === '1') {
+        e.preventDefault();
+        setZoomTrigger({ type: 'actual', seq: Date.now() });
+        return;
+      }
+
+      if (isInput) return;
+
+      const k = e.key.toLowerCase();
+      if (e.key === '+' || e.key === '=') setZoomTrigger({ type: 'in', seq: Date.now() });
+      else if (e.key === '-') setZoomTrigger({ type: 'out', seq: Date.now() });
+      else if (k === 'v') setToolMode('select');
+      else if (k === 'w') setToolMode('drawRect');
+      else if (k === 'e' || k === 'r') setToolMode('drawObb');
+      else if (k === 'q') setToolMode('quickClick');
+      else if (k === 'p') setToolMode('markXY');
+      else if (k === 'z' && selectedBox) handleRotateSelectedBox(1);
+      else if (k === 'x' && selectedBox) handleRotateSelectedBox(10);
+      else if (k === 'c' && selectedBox) handleRotateSelectedBox(-1);
+      else if (k === 'b' && selectedBox) handleRotateSelectedBox(-10);
+      else if (e.key === 'ArrowLeft' || k === 'a') goPrevFrame();
+      else if (e.key === 'ArrowRight' || k === 'd') goNextFrame();
+      else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedBoxId && activeFrame) {
+        updateFrame(activeFrame.id, (prev) => ({
+          ...prev,
+          boxes: prev.boxes.filter((b) => b.id !== selectedBoxId),
+          dirty: true,
+        }));
+        setSelectedBoxId(null);
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    goPrevFrame,
+    goNextFrame,
+    selectedBoxId,
+    selectedBox,
+    activeFrame,
+    updateFrame,
+    handleDuplicateBox,
+    handleRotateSelectedBox,
+  ]);
+
+  const railBtnClass = (active: boolean) =>
+    `w-full min-h-[40px] px-1.5 py-1.5 rounded-lg flex flex-col items-center justify-center gap-0.5 text-[10.5px] font-medium transition-colors active:scale-[0.98] ${
+      active
+        ? 'bg-[#0072CE] text-white shadow-xs'
+        : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+    }`;
+
+  const cycleExportFormat = () => {
+    const idx = EXPORT_FORMATS.indexOf(exportFormat);
+    const next = EXPORT_FORMATS[(idx + 1) % EXPORT_FORMATS.length];
+    setExportFormat(next);
+    setStatusMessage(`Đã chuyển định dạng lưu nhãn sang ${next}.`);
+  };
+
+  const cycleRgbn = () => {
+    const idx = RGBN_MODES.indexOf(rgbnMode);
+    const next = RGBN_MODES[(idx + 1) % RGBN_MODES.length];
+    setRgbnMode(next);
+    setStatusMessage(`Chế độ hiển thị kênh ảnh: ${next}.`);
+  };
+
+  return (
+    <div className="h-screen w-screen flex flex-col overflow-hidden bg-[#f5f7fa] dark:bg-[#0b1120] text-[#0f172a] dark:text-slate-100">
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="image/*"
+        multiple
+        className="hidden"
+        onChange={handleUploadImages}
+      />
+
+      {/* Top Bar — Clean 3-Zone Industrial Header */}
+      <header className="h-12 shrink-0 px-4 bg-white dark:bg-slate-900 border-b border-[#e5e9f0] dark:border-slate-800 flex items-center justify-between gap-4">
+        <div className="flex items-center gap-2 whitespace-nowrap shrink-0">
+          <span className="w-2.5 h-2.5 rounded-xs bg-[#0056b3] inline-block" />
+          <span className="text-sm font-bold tracking-tight text-[#0f172a] dark:text-white">
+            VietLabel 3.3
+          </span>
+        </div>
+
+        <nav className="hidden md:flex items-center gap-5 text-xs font-medium text-[#556378] dark:text-slate-300">
+          <button
+            type="button"
+            onClick={() => {
+              setAiDrawerOpen(false);
+              setAnomalyOpen((v) => !v);
+            }}
+            className={`hover:text-[#0f172a] dark:hover:text-white transition-colors whitespace-nowrap shrink-0 ${
+              anomalyOpen ? 'text-[#0056b3] dark:text-sky-400 font-semibold' : ''
+            }`}
+          >
+            Mẫu lạ (Ctrl+K)
+          </button>
+          <button
+            type="button"
+            onClick={() => setSimModalOpen(true)}
+            className="hover:text-[#0f172a] dark:hover:text-white transition-colors whitespace-nowrap shrink-0"
+          >
+            Mô phỏng & SVM
+          </button>
+          <button
+            type="button"
+            onClick={() => setStatsModalOpen(true)}
+            className="hover:text-[#0f172a] dark:hover:text-white transition-colors whitespace-nowrap shrink-0"
+          >
+            Thống kê
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setAnomalyOpen(false);
+              setAiDrawerOpen(true);
+            }}
+            className="hover:text-[#0f172a] dark:hover:text-white transition-colors whitespace-nowrap shrink-0"
+          >
+            AI đám mây
+          </button>
+          <button
+            type="button"
+            onClick={() => setAuditModalOpen(true)}
+            className="flex items-center gap-1.5 text-[#0056b3] dark:text-sky-400 hover:underline transition-colors whitespace-nowrap shrink-0 font-semibold"
+          >
+            <ShieldAlert className="w-3.5 h-3.5" strokeWidth={1.75} />
+            Rà soát lỗi 3.3
+          </button>
+        </nav>
+
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => setAuditModalOpen(true)}
+            aria-label="Mở báo cáo rà soát VietLabel 3.3"
+            className="md:hidden h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-[#0056b3] dark:text-sky-400 flex items-center gap-1"
+          >
+            <ShieldAlert className="w-3.5 h-3.5" strokeWidth={1.75} />
+            Rà soát
+          </button>
+          <button
+            type="button"
+            aria-label={darkMode ? 'Chuyển sang giao diện sáng' : 'Chuyển sang giao diện tối'}
+            onClick={() => setDarkMode((d) => !d)}
+            className="w-8 h-8 rounded-lg border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+          >
+            {darkMode ? <Sun className="w-4 h-4" strokeWidth={1.75} /> : <Moon className="w-4 h-4" strokeWidth={1.75} />}
+          </button>
+          <button
+            type="button"
+            onClick={() => setExportSheetOpen(true)}
+            className="h-8 px-3.5 rounded-lg bg-[#0056b3] hover:bg-[#004494] text-white text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 active:scale-[0.98]"
+          >
+            <Download className="w-3.5 h-3.5" strokeWidth={1.75} />
+            Xuất nhãn
+          </button>
+        </div>
+      </header>
+
+      {/* Main Workspace */}
+      <div className="flex-1 flex min-h-0 overflow-hidden">
+        {/* Left Vertical Tool Rail — 4 Groups */}
+        <aside
+          aria-label="Thanh công cụ chính"
+          className="w-[74px] sm:w-[88px] shrink-0 bg-white dark:bg-slate-900 border-r border-[#e5e9f0] dark:border-slate-800 overflow-y-auto py-2 px-1.5 flex flex-col gap-2.5"
+        >
+          {/* Group 1: Tệp */}
+          <div className="space-y-1">
+            <div className="px-1 text-[10px] font-semibold text-[#556378] dark:text-slate-400">
+              Tệp
+            </div>
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className={railBtnClass(false)}
+            >
+              <FolderOpen className="w-4 h-4" strokeWidth={1.75} />
+              <span>Mở ảnh</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setExportSheetOpen(true)}
+              className={railBtnClass(false)}
+            >
+              <Download className="w-4 h-4" strokeWidth={1.75} />
+              <span>Lưu nhãn</span>
+            </button>
+            <button
+              type="button"
+              onClick={cycleExportFormat}
+              title="Bấm để chuyển nhanh định dạng lưu nhãn"
+              className={railBtnClass(false)}
+            >
+              <FileCode2 className="w-4 h-4" strokeWidth={1.75} />
+              <span className="font-mono text-[9.5px] truncate max-w-full">{exportFormat}</span>
+            </button>
+          </div>
+
+          <div className="h-px bg-[#e5e9f0] dark:bg-slate-800" />
+
+          {/* Group 2: Vẽ & Sửa */}
+          <div className="space-y-1">
+            <div className="px-1 text-[10px] font-semibold text-[#556378] dark:text-slate-400">
+              Vẽ khung
+            </div>
+            <button
+              type="button"
+              onClick={() => setToolMode('select')}
+              className={railBtnClass(toolMode === 'select')}
+            >
+              <MousePointer2 className="w-4 h-4" strokeWidth={1.75} />
+              <span>Chọn (V)</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setToolMode('drawRect')}
+              className={railBtnClass(toolMode === 'drawRect')}
+            >
+              <Square className="w-4 h-4" strokeWidth={1.75} />
+              <span>Khung (W)</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setToolMode('drawObb')}
+              className={railBtnClass(toolMode === 'drawObb')}
+            >
+              <RotateCw className="w-4 h-4" strokeWidth={1.75} />
+              <span>OBB (E)</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setToolMode('quickClick')}
+              className={railBtnClass(toolMode === 'quickClick')}
+            >
+              <Wand2 className="w-4 h-4" strokeWidth={1.75} />
+              <span>Nhấp (Q)</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setToolMode('markXY')}
+              className={railBtnClass(toolMode === 'markXY')}
+            >
+              <Crosshair className="w-4 h-4" strokeWidth={1.75} />
+              <span>Điểm XY</span>
+            </button>
+            <div className="grid grid-cols-2 gap-1 pt-0.5">
+              <button
+                type="button"
+                disabled={!selectedBoxId}
+                title="Nhân bản khung đang chọn (Ctrl+D)"
+                aria-label="Nhân bản khung"
+                onClick={() => selectedBoxId && handleDuplicateBox(selectedBoxId)}
+                className="h-8 rounded-md border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-35"
+              >
+                <Copy className="w-3.5 h-3.5" strokeWidth={1.75} />
+              </button>
+              <button
+                type="button"
+                disabled={!selectedBoxId}
+                title="Xóa khung đang chọn (Del)"
+                aria-label="Xóa khung đang chọn"
+                onClick={() => {
+                  if (!selectedBoxId || !activeFrame) return;
+                  updateFrame(activeFrame.id, (prev) => ({
+                    ...prev,
+                    boxes: prev.boxes.filter((b) => b.id !== selectedBoxId),
+                    dirty: true,
+                  }));
+                  setSelectedBoxId(null);
+                }}
+                className="h-8 rounded-md border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-600 dark:text-slate-300 hover:text-[#dc2626] hover:bg-red-50 dark:hover:bg-red-950/30 disabled:opacity-35"
+              >
+                <Trash2 className="w-3.5 h-3.5" strokeWidth={1.75} />
+              </button>
+            </div>
+          </div>
+
+          <div className="h-px bg-[#e5e9f0] dark:bg-slate-800" />
+
+          {/* Group 3: Tự động / AI */}
+          <div className="space-y-1">
+            <div className="px-1 text-[10px] font-semibold text-[#556378] dark:text-slate-400">
+              Tự động
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setAiDrawerOpen(false);
+                setAnomalyOpen((v) => {
+                  if (v) setToolMode('select');
+                  return !v;
+                });
+              }}
+              className={railBtnClass(anomalyOpen)}
+            >
+              <ScanSearch className="w-4 h-4" strokeWidth={1.75} />
+              <span>Mẫu lạ</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setSimModalOpen(true)}
+              className={railBtnClass(simModalOpen)}
+            >
+              <SlidersHorizontal className="w-4 h-4" strokeWidth={1.75} />
+              <span>Mô phỏng</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setAnomalyOpen(false);
+                setAiMode('ask');
+                setAiDrawerOpen(true);
+              }}
+              className={railBtnClass(aiDrawerOpen && aiMode === 'ask')}
+            >
+              <MessageSquare className="w-4 h-4" strokeWidth={1.75} />
+              <span>Hỏi AI</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setAnomalyOpen(false);
+                setAiMode('review');
+                setAiDrawerOpen(true);
+              }}
+              className={railBtnClass(aiDrawerOpen && aiMode === 'review')}
+            >
+              <Sparkles className="w-4 h-4" strokeWidth={1.75} />
+              <span>Duyệt AI</span>
+            </button>
+          </div>
+
+          <div className="h-px bg-[#e5e9f0] dark:bg-slate-800" />
+
+          {/* Group 4: Công cụ */}
+          <div className="space-y-1">
+            <div className="px-1 text-[10px] font-semibold text-[#556378] dark:text-slate-400">
+              Công cụ
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowMaskPreview((v) => !v)}
+              className={railBtnClass(showMaskPreview)}
+            >
+              <Eye className="w-4 h-4" strokeWidth={1.75} />
+              <span>Mặt nạ</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setGridModalOpen(true)}
+              className={railBtnClass(gridModalOpen)}
+            >
+              <Grid className="w-4 h-4" strokeWidth={1.75} />
+              <span>Xem lưới</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setStatsModalOpen(true)}
+              className={railBtnClass(statsModalOpen)}
+            >
+              <BarChart3 className="w-4 h-4" strokeWidth={1.75} />
+              <span>Thống kê</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setBatchEditOpen(true)}
+              className={railBtnClass(batchEditOpen)}
+            >
+              <Layers className="w-4 h-4" strokeWidth={1.75} />
+              <span>Xử lý lô</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setCropModalOpen(true)}
+              className={railBtnClass(cropModalOpen)}
+            >
+              <Scissors className="w-4 h-4" strokeWidth={1.75} />
+              <span>Cắt mẫu</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setBenchmarkOpen(true)}
+              className={railBtnClass(benchmarkOpen)}
+            >
+              <FlaskConical className="w-4 h-4" strokeWidth={1.75} />
+              <span>Kiểm thử</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShortcutsOpen(true)}
+              className={railBtnClass(shortcutsOpen)}
+            >
+              <Keyboard className="w-4 h-4" strokeWidth={1.75} />
+              <span>Phím tắt</span>
+            </button>
+          </div>
+        </aside>
+
+        {/* Center Column: Image Header Bar + Canvas + Bottom Info Bar */}
+        <main className="flex-1 flex flex-col min-w-0 overflow-hidden">
+          {/* Darkroom Image Header Bar */}
+          <div className="h-10 shrink-0 px-3 bg-white dark:bg-slate-900 border-b border-[#e5e9f0] dark:border-slate-800 flex items-center justify-between gap-2 relative z-10">
+            <div className="flex items-center gap-2 min-w-0">
+              <div className="flex items-center gap-0.5">
+                <button
+                  type="button"
+                  aria-label="Ảnh trước"
+                  onClick={goPrevFrame}
+                  className="w-7 h-7 rounded-md flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                >
+                  <ChevronLeft className="w-4 h-4" strokeWidth={1.75} />
+                </button>
+                <button
+                  type="button"
+                  aria-label="Ảnh tiếp theo"
+                  onClick={goNextFrame}
+                  className="w-7 h-7 rounded-md flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                >
+                  <ChevronRight className="w-4 h-4" strokeWidth={1.75} />
+                </button>
+              </div>
+
+              {activeFrame && (
+                <div className="flex items-center gap-1.5 min-w-0 text-xs">
+                  <span
+                    data-testid="active-frame-name"
+                    className="font-mono font-semibold text-[#0f172a] dark:text-slate-100 truncate"
+                  >
+                    {activeFrame.name}
+                  </span>
+                  {activeFrame.dirty && (
+                    <>
+                      <span
+                        className="sm:hidden w-2 h-2 rounded-full bg-[#d97706] shrink-0"
+                        title="Chưa lưu"
+                      />
+                      <span className="hidden sm:inline text-[#d97706] dark:text-amber-400 font-medium whitespace-nowrap">
+                        chưa lưu
+                      </span>
+                    </>
+                  )}
+                  <span className="hidden lg:inline text-[#556378] dark:text-slate-400 font-mono tabular-nums whitespace-nowrap">
+                    · {activeFrame.width} × {activeFrame.height} px · {activeFrameIndex + 1}/
+                    {frames.length}
+                  </span>
+                </div>
+              )}
+            </div>
+
+            {/* Right Image Display Quick Controls */}
+            <div className="flex items-center gap-1 shrink-0">
+              {/* Brightness / Gamma / Draw Squares popover */}
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => setDisplayPopoverOpen((v) => !v)}
+                  title="Chỉnh Độ sáng, Gamma & Vẽ hình vuông"
+                  className={`h-7 px-2 rounded-md text-xs flex items-center gap-1 transition-colors ${
+                    brightness !== 100 || gamma !== 1 || drawSquares || displayPopoverOpen
+                      ? 'bg-[#0072CE]/12 text-[#0056b3] dark:text-sky-300 font-medium'
+                      : 'text-[#556378] dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  <SunMedium className="w-3.5 h-3.5" strokeWidth={1.75} />
+                  <span className="hidden sm:inline">Hiển thị</span>
+                </button>
+
+                {displayPopoverOpen && (
+                  <div className="absolute right-0 top-9 w-64 p-3.5 rounded-xl bg-white dark:bg-slate-900 border border-[#e5e9f0] dark:border-slate-700 shadow-xl space-y-3 text-xs z-30">
+                    <div className="space-y-1">
+                      <div className="flex justify-between">
+                        <span className="text-[#556378] dark:text-slate-400">Độ sáng</span>
+                        <span className="font-mono tabular-nums">{brightness}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={30}
+                        max={200}
+                        value={brightness}
+                        onChange={(e) => setBrightness(Number(e.target.value))}
+                        className="w-full accent-[#0056b3]"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <div className="flex justify-between">
+                        <span className="text-[#556378] dark:text-slate-400">Gamma</span>
+                        <span className="font-mono tabular-nums">{gamma.toFixed(2)}</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0.3}
+                        max={2.5}
+                        step={0.05}
+                        value={gamma}
+                        onChange={(e) => setGamma(Number(e.target.value))}
+                        className="w-full accent-[#0056b3]"
+                      />
+                    </div>
+                    <label className="flex items-center gap-2 cursor-pointer pt-1 border-t border-slate-100 dark:border-slate-800">
+                      <input
+                        type="checkbox"
+                        checked={drawSquares}
+                        onChange={(e) => setDrawSquares(e.target.checked)}
+                        className="rounded accent-[#0056b3]"
+                      />
+                      <span>Khóa tỉ lệ vẽ hình vuông</span>
+                    </label>
+                    <label className="flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={showZoomOverlay}
+                        onChange={(e) => setShowZoomOverlay(e.target.checked)}
+                        className="rounded accent-[#0056b3]"
+                      />
+                      <span>Hiện thanh thu phóng & bản đồ nhỏ</span>
+                    </label>
+                    <div className="flex justify-between pt-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setBrightness(100);
+                          setGamma(1.0);
+                          setRgbnMode('RGB');
+                        }}
+                        className="text-[#0056b3] dark:text-sky-400 hover:underline"
+                      >
+                        Đặt lại gốc
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDisplayPopoverOpen(false)}
+                        className="text-[#556378] hover:text-[#0f172a] dark:hover:text-white"
+                      >
+                        Đóng
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={cycleRgbn}
+                title="Đổi chế độ kênh RGB / NRG / NGB / NRB"
+                className={`h-7 px-2 rounded-md font-mono text-[11px] font-medium transition-colors ${
+                  rgbnMode !== 'RGB'
+                    ? 'bg-[#0072CE] text-white'
+                    : 'text-[#556378] dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                }`}
+              >
+                {rgbnMode}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setDisplayLabels((v) => !v)}
+                title={displayLabels ? 'Ẩn tên nhãn trên ảnh' : 'Hiện tên nhãn trên ảnh'}
+                className={`h-7 px-2 rounded-md text-xs flex items-center gap-1 transition-colors ${
+                  displayLabels
+                    ? 'text-[#0f172a] dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    : 'text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
+                }`}
+              >
+                <Tag className="w-3.5 h-3.5" strokeWidth={1.75} />
+                <span className="hidden md:inline">Nhãn</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setHideAllBoxes((v) => !v)}
+                title="Ẩn / hiện toàn bộ khung nhãn (Ctrl+H)"
+                aria-label={hideAllBoxes ? 'Hiện toàn bộ khung' : 'Ẩn toàn bộ khung'}
+                className={`w-7 h-7 rounded-md flex items-center justify-center transition-colors ${
+                  hideAllBoxes
+                    ? 'bg-amber-100 dark:bg-amber-950/60 text-[#d97706]'
+                    : 'text-[#556378] dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                }`}
+              >
+                {hideAllBoxes ? (
+                  <EyeOff className="w-3.5 h-3.5" strokeWidth={1.75} />
+                ) : (
+                  <Eye className="w-3.5 h-3.5" strokeWidth={1.75} />
+                )}
+              </button>
+
+              <button
+                type="button"
+                aria-label={bottomBarVisible ? 'Ẩn thanh dưới (F9)' : 'Hiện thanh dưới (F9)'}
+                onClick={() => setBottomBarVisible((v) => !v)}
+                className="h-7 px-2 rounded-md flex items-center gap-1 text-xs text-[#556378] dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                {bottomBarVisible ? (
+                  <ChevronDown className="w-4 h-4" strokeWidth={1.75} />
+                ) : (
+                  <ChevronUp className="w-4 h-4" strokeWidth={1.75} />
+                )}
+              </button>
+            </div>
+          </div>
+
+          {/* Canvas + Non-Blocking Floating Side Panels */}
+          <div className="flex-1 flex min-h-0 overflow-hidden relative">
+            <CanvasViewport
+              frame={activeFrame}
+              toolMode={toolMode}
+              selectedBoxId={selectedBoxId}
+              bgModel={bgModel}
+              goodSamplesOnFrame={goodSamplesOnFrame}
+              showMaskPreview={showMaskPreview}
+              maskPreviewRgba={maskPreviewRgba}
+              showZoomOverlay={showZoomOverlay}
+              displayLabels={displayLabels}
+              hideAllBoxes={hideAllBoxes}
+              drawSquares={drawSquares}
+              brightness={brightness}
+              gamma={gamma}
+              rgbnMode={rgbnMode}
+              zoomTrigger={zoomTrigger}
+              onSelectBox={setSelectedBoxId}
+              onUpdateBox={handleUpdateBox}
+              onCreateRectBox={handleCreateRectBox}
+              onQuickClick={handleQuickClick}
+              onAddFeaturePoint={handleAddFeaturePoint}
+              onFinishBgRoi={handleFinishBgRoi}
+              onPickGoodSample={handlePickGoodSample}
+              onCursorMove={setCursorPos}
+              onZoomChange={setZoomPercent}
+            />
+
+            <AnomalySetupPanel
+              open={anomalyOpen}
+              toolMode={toolMode}
+              bgModel={bgModel}
+              bgMargin={bgMargin}
+              showMaskPreview={showMaskPreview}
+              goodSamples={goodSamples}
+              modelStats={modelStats}
+              defectLabel={defectLabel}
+              classes={classes}
+              useObb={useObb}
+              ignoreEdge={ignoreEdge}
+              thresholdMode={thresholdMode}
+              manualSigma={manualSigma}
+              lastResult={lastDetection}
+              batchProgress={batchProgress}
+              onClose={() => {
+                setAnomalyOpen(false);
+                setToolMode('select');
+              }}
+              onStartDrawBgRoi={() =>
+                setToolMode((m) => (m === 'drawBgRoi' ? 'select' : 'drawBgRoi'))
+              }
+              onClearBgRoi={() => {
+                setBgModel(null);
+                setStatusMessage('Đã bỏ Khung Nền — quay về chế độ tách nền viền 3 px.');
+              }}
+              onChangeBgMargin={handleChangeBgMargin}
+              onToggleMaskPreview={() => setShowMaskPreview((v) => !v)}
+              onStartPickGoodSample={() =>
+                setToolMode((m) => (m === 'pickGoodSample' ? 'select' : 'pickGoodSample'))
+              }
+              onLearnAllGoodOnCurrent={handleLearnAllGoodOnCurrent}
+              onOpenGoodSamplesModal={() => setGoodSamplesModalOpen(true)}
+              onClearGoodSamples={() => {
+                setGoodSamples([]);
+                setStatusMessage('Đã xóa toàn bộ bộ mẫu Tốt đã học.');
+              }}
+              onChangeDefectLabel={setDefectLabel}
+              onToggleUseObb={setUseObb}
+              onToggleIgnoreEdge={setIgnoreEdge}
+              onChangeThresholdMode={setThresholdMode}
+              onChangeManualSigma={setManualSigma}
+              onDetectCurrent={handleDetectCurrent}
+              onDetectBatch={handleDetectBatch}
+              onStopBatch={() => {
+                batchCancelRef.current = true;
+              }}
+            />
+
+            <CloudAiDrawer
+              open={aiDrawerOpen}
+              mode={aiMode}
+              frame={activeFrame}
+              selectedBox={selectedBox}
+              targetPreviewUrl={aiTargetPreview}
+              referencePreviewUrls={aiReferencePreviews}
+              classes={classes}
+              hasConfirmedExternalSend={hasConfirmedExternalSend}
+              onConfirmExternalSend={() => setHasConfirmedExternalSend(true)}
+              onChangeMode={setAiMode}
+              onClose={() => setAiDrawerOpen(false)}
+              onAskCloudAi={handleAskCloudAi}
+              onRunReviewAll={handleRunReviewAll}
+              onApplyAiLabels={(updates) => {
+                if (!activeFrame) return;
+                const map = new Map(updates.map((u) => [u.boxId, u.newLabel]));
+                updateFrame(activeFrame.id, (prev) => ({
+                  ...prev,
+                  boxes: prev.boxes.map((b) =>
+                    map.has(b.id) ? { ...b, label: map.get(b.id) as string } : b,
+                  ),
+                  dirty: true,
+                }));
+                setStatusMessage(`Đã áp dụng nhãn AI đề xuất cho ${updates.length} khung.`);
+              }}
+              onDeleteReviewedBoxes={(boxIds) => {
+                if (!activeFrame) return;
+                const setIds = new Set(boxIds);
+                updateFrame(activeFrame.id, (prev) => ({
+                  ...prev,
+                  boxes: prev.boxes.filter((b) => !setIds.has(b.id)),
+                  dirty: true,
+                }));
+                if (selectedBoxId && setIds.has(selectedBoxId)) setSelectedBoxId(null);
+                setStatusMessage(`Đã xóa ${boxIds.length} khung theo danh sách duyệt AI.`);
+              }}
+            />
+          </div>
+
+          {/* Collapsible 3-Column Bottom Info Bar */}
+          <BottomInfoBar
+            visible={bottomBarVisible}
+            frame={activeFrame}
+            frames={frames}
+            activeFrameId={activeFrame?.id ?? ''}
+            selectedBox={selectedBox}
+            classes={classes}
+            defaultLabel={defaultLabel}
+            useDefaultLabel={useDefaultLabel}
+            maxXyPoints={maxXyPoints}
+            exportFormat={exportFormat}
+            fileFilter={fileFilter}
+            collapsedCols={collapsedCols}
+            onToggleCol={(col) =>
+              setCollapsedCols((prev) => ({ ...prev, [col]: !prev[col] }))
+            }
+            onChangeDefaultLabel={setDefaultLabel}
+            onToggleUseDefaultLabel={setUseDefaultLabel}
+            onChangeMaxXyPoints={setMaxXyPoints}
+            onToggleVerified={(v) => {
+              if (!activeFrame) return;
+              updateFrame(activeFrame.id, (prev) => ({ ...prev, verified: v, dirty: true }));
+            }}
+            onChangeExportFormat={setExportFormat}
+            onChangeSelectedBoxLabel={(label) => {
+              if (!activeFrame || !selectedBox) return;
+              handleUpdateBox({ ...selectedBox, label });
+            }}
+            onToggleSelectedBoxDifficult={(v) => {
+              if (!selectedBox) return;
+              handleUpdateBox({ ...selectedBox, difficult: v });
+            }}
+            onRotateSelectedBox={handleRotateSelectedBox}
+            onClearSelectedBoxXy={() => {
+              if (!selectedBox) return;
+              handleUpdateBox({ ...selectedBox, featurePoints: [] });
+              setStatusMessage('Đã xóa các điểm đặc trưng XY của khung đang chọn.');
+            }}
+            onToggleBoxVisibility={(id) => {
+              if (!activeFrame) return;
+              updateFrame(activeFrame.id, (prev) => ({
+                ...prev,
+                boxes: prev.boxes.map((b) =>
+                  b.id === id ? { ...b, visible: b.visible === false ? true : false } : b,
+                ),
+              }));
+            }}
+            onDuplicateBox={handleDuplicateBox}
+            onSelectBox={setSelectedBoxId}
+            onDeleteBox={(id) => {
+              if (!activeFrame) return;
+              updateFrame(activeFrame.id, (prev) => ({
+                ...prev,
+                boxes: prev.boxes.filter((b) => b.id !== id),
+                dirty: true,
+              }));
+              if (selectedBoxId === id) setSelectedBoxId(null);
+            }}
+            onTeachBoxAsGood={handleTeachBoxAsGood}
+            onChangeFileFilter={setFileFilter}
+            onSelectFrame={(id) => {
+              setActiveFrameId(id);
+              setSelectedBoxId(null);
+            }}
+          />
+        </main>
+      </div>
+
+      {/* Bottom Status Bar */}
+      <footer className="h-7 shrink-0 px-3 bg-white dark:bg-slate-900 border-t border-[#e5e9f0] dark:border-slate-800 flex items-center justify-between gap-4 text-[11px] text-[#556378] dark:text-slate-400">
+        <span data-testid="status-message" className="truncate">
+          {statusMessage}
+        </span>
+        <div className="flex items-center gap-3 font-mono tabular-nums shrink-0">
+          <span className="hidden sm:inline">Khung: {activeFrame?.boxes.length ?? 0}</span>
+          <span className="hidden md:inline">
+            {cursorPos ? `X ${cursorPos.x}, Y ${cursorPos.y}` : 'X —, Y —'}
+          </span>
+          <span>{zoomPercent}%</span>
+          <span className="hidden sm:inline text-[#0056b3] dark:text-sky-400 font-medium">
+            {exportFormat}
+          </span>
+        </div>
+      </footer>
+
+      {/* Modals & Bottom Sheets */}
+      <GoodSamplesSheet
+        open={goodSamplesModalOpen}
+        samples={goodSamples}
+        stats={modelStats}
+        onRemoveSample={(id) =>
+          setGoodSamples((prev) =>
+            prev.filter((s) => s.id !== id).map((s, idx) => ({ ...s, index: idx + 1 })),
+          )
+        }
+        onClearAll={() => setGoodSamples([])}
+        onClose={() => setGoodSamplesModalOpen(false)}
+      />
+
+      <ExportSheet
+        open={exportSheetOpen}
+        frame={activeFrame}
+        exportFormat={exportFormat}
+        classes={classes}
+        bgModel={bgModel}
+        onChangeFormat={setExportFormat}
+        onMarkSaved={() => {
+          if (!activeFrame) return;
+          updateFrame(activeFrame.id, (prev) => ({ ...prev, dirty: false }));
+          setStatusMessage(`Đã xuất và đánh dấu lưu nhãn ${activeFrame.name} (${exportFormat}).`);
+        }}
+        onClose={() => setExportSheetOpen(false)}
+      />
+
+      <SimulationModal
+        open={simModalOpen}
+        frame={activeFrame}
+        bgModel={bgModel}
+        params={simParams}
+        classes={classes}
+        defectLabel={defectLabel}
+        onChangeParams={setSimParams}
+        onApplyBoxes={(newBoxes, sourceLabel) => {
+          if (!activeFrame || newBoxes.length === 0) return;
+          const unique = newBoxes.filter(
+            (nb) => !activeFrame.boxes.some((ex) => computeIoU(ex.rect, nb.rect) > 0.5),
+          );
+          if (unique.length > 0) {
+            updateFrame(activeFrame.id, (prev) => ({
+              ...prev,
+              boxes: [...prev.boxes, ...unique],
+              dirty: true,
+            }));
+            setSelectedBoxId(unique[0].id);
+          }
+          setStatusMessage(
+            `${sourceLabel}: đã thêm ${unique.length} khung lỗi vào ${activeFrame.name} (lọc trùng IoU > 0,5).`,
+          );
+        }}
+        onClose={() => setSimModalOpen(false)}
+      />
+
+      <BndBoxGridModal
+        open={gridModalOpen}
+        frames={frames}
+        classes={classes}
+        onJumpToBox={(frameId, boxId) => {
+          setActiveFrameId(frameId);
+          setSelectedBoxId(boxId);
+          setStatusMessage('Đã chuyển tới khung được chọn từ Xem lưới khung bao.');
+        }}
+        onClose={() => setGridModalOpen(false)}
+      />
+
+      <StatisticsModal
+        open={statsModalOpen}
+        frames={frames}
+        onClose={() => setStatsModalOpen(false)}
+      />
+
+      <BatchEditModal
+        open={batchEditOpen}
+        classes={classes}
+        canUndo={batchUndoSnapshot !== null}
+        onExecuteBatch={handleExecuteBatchEdit}
+        onUndoBatch={() => {
+          if (!batchUndoSnapshot) return;
+          setFrames(batchUndoSnapshot);
+          setBatchUndoSnapshot(null);
+          setStatusMessage('Đã hoàn tác thao tác xử lý nhãn hàng loạt.');
+        }}
+        onClose={() => setBatchEditOpen(false)}
+      />
+
+      <CropMaterialsModal
+        open={cropModalOpen}
+        frames={frames}
+        onClose={() => setCropModalOpen(false)}
+      />
+
+      <AuditReportModal
+        open={auditModalOpen}
+        onClose={() => setAuditModalOpen(false)}
+      />
+
+      <ShortcutsSheet open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
+
+      <BenchmarkQaSheet open={benchmarkOpen} onClose={() => setBenchmarkOpen(false)} />
+    </div>
+  );
+}
