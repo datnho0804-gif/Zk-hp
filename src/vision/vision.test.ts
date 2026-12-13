@@ -323,3 +323,84 @@ test('SVM classifier & SimulationEngine honor Khung Nền, Morphology, and separ
   assert.ok(svmOut.badBoxes.length >= 2, `SVM simulation should catch dark defects, got ${svmOut.badBoxes.length}`);
 });
 
+test('Bidirectional PC folder import parses PascalVOC, YOLO 5-col, YOLO-OBB 9-col, CreateML & simulation.ini', async () => {
+  const {
+    parseAnnotationByFilename,
+    parseBackgroundRoiIni,
+    serializeBackgroundRoiIni,
+  } = await import('./importAnnotations');
+
+  const classes = ['Tot', 'Loi', 'TapChat', '1_tap_chat'];
+  const frame: ImageFrame = {
+    id: 'rt-1',
+    name: 'X600_batch_01.png',
+    width: 2048,
+    height: 416,
+    isSynthetic: true,
+    verified: true,
+    dirty: false,
+    boxes: [
+      {
+        id: 'b-rt-1',
+        label: '1_tap_chat',
+        rect: { x: 410, y: 120, w: 64, h: 42 },
+        obb: [
+          [410, 120],
+          [474, 120],
+          [474, 162],
+          [410, 162],
+        ],
+        difficult: true,
+        featurePoints: [[432, 140], [450, 148]],
+        source: 'anomaly',
+      },
+    ],
+  };
+
+  // PascalVOC round-trip
+  const vocOut = formatAnnotationOutput(frame, 'PascalVOC', classes);
+  const vocParsed = parseAnnotationByFilename('X600_batch_01.xml', vocOut.content, frame.width, frame.height, classes);
+  assert.equal(vocParsed.detectedFormat, 'PascalVOC');
+  assert.equal(vocParsed.verified, true);
+  assert.equal(vocParsed.boxes.length, 1);
+  assert.equal(vocParsed.boxes[0].label, '1_tap_chat');
+  assert.equal(vocParsed.boxes[0].difficult, true);
+  assert.equal(vocParsed.boxes[0].featurePoints?.length, 2);
+  assert.equal(vocParsed.boxes[0].rect.x, 410);
+
+  // YOLO 5-column round-trip
+  const yoloOut = formatAnnotationOutput(frame, 'YOLO', classes);
+  const yoloParsed = parseAnnotationByFilename('X600_batch_01.txt', yoloOut.content, frame.width, frame.height, classes);
+  assert.equal(yoloParsed.detectedFormat, 'YOLO');
+  assert.equal(yoloParsed.boxes.length, 1);
+  assert.equal(yoloParsed.boxes[0].label, '1_tap_chat');
+  assert.ok(Math.abs(yoloParsed.boxes[0].rect.x - 410) <= 1);
+
+  // YOLO-OBB 9-column auto-detection round-trip (fixes C# P0-2 drop bug)
+  const obbOut = formatAnnotationOutput(frame, 'YOLO-OBB', classes);
+  const obbParsed = parseAnnotationByFilename('X600_batch_01_obb.txt', obbOut.content, frame.width, frame.height, classes);
+  assert.equal(obbParsed.detectedFormat, 'YOLO-OBB');
+  assert.equal(obbParsed.boxes.length, 1);
+  assert.ok(obbParsed.boxes[0].obb && obbParsed.boxes[0].obb.length === 4);
+  assert.equal(obbParsed.boxes[0].label, '1_tap_chat');
+
+  // CreateML JSON round-trip
+  const cmlOut = formatAnnotationOutput(frame, 'CreateML', classes);
+  const cmlParsed = parseAnnotationByFilename('X600_batch_01.json', cmlOut.content, frame.width, frame.height, classes, frame.name);
+  assert.equal(cmlParsed.detectedFormat, 'CreateML');
+  assert.equal(cmlParsed.boxes.length, 1);
+  assert.equal(cmlParsed.boxes[0].label, '1_tap_chat');
+
+  // simulation.ini [BackgroundRoi] round-trip
+  const f1 = generateSyntheticX600Frame('frame1');
+  const bgModel = learnBackgroundModel(f1.rgba, f1.width, f1.height, { x: 24, y: 40, w: 160, h: 280 }, 16, f1.id);
+  const iniText = serializeBackgroundRoiIni(bgModel);
+  const bgParsed = parseBackgroundRoiIni(iniText);
+  assert.ok(bgParsed !== null);
+  assert.equal(bgParsed.margin, 16);
+  assert.equal(bgParsed.roi.w, 160);
+  assert.equal(bgParsed.channels.r.min, bgModel.channels.r.min);
+  assert.equal(bgParsed.channels.gr.max, bgModel.channels.gr.max);
+});
+
+

@@ -13,13 +13,16 @@ import {
   FileCode2,
   FlaskConical,
   FolderOpen,
+  FolderSync,
   Grid,
   Keyboard,
+  Laptop,
   Layers,
   MessageSquare,
   Moon,
   MousePointer2,
   RotateCw,
+  Save,
   ScanSearch,
   Scissors,
   ShieldAlert,
@@ -74,6 +77,19 @@ import {
   StatisticsModal,
 } from './components/ToolsModals';
 import { AuditReportModal } from './components/AuditReportModal';
+import { OfflineIndicator, PcDesktopModal } from './components/PcDesktopModal';
+import { useOnlineStatus } from './hooks/useOnlineStatus';
+import { usePWAInstall } from './hooks/usePWAInstall';
+import {
+  isDirectoryPickerSupported,
+  isRunningInsideIframe,
+  loadFilesFromFolderInput,
+  openLocalPcDirectory,
+  saveAnnotationToPcDirectory,
+  saveSimulationIniToPcDirectory,
+  type PcDirectoryHandleLike,
+  type PcFolderLoadResult,
+} from './utils/pcFileSystem';
 
 const DEFAULT_CLASSES = ['Tot', 'Loi', 'TapChat', '1_tap_chat'];
 const UI_PREFS_KEY = 'vietlabel_33_ui_prefs';
@@ -256,8 +272,16 @@ export default function App() {
   const [exportSheetOpen, setExportSheetOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [benchmarkOpen, setBenchmarkOpen] = useState(false);
+  const [pcModalOpen, setPcModalOpen] = useState(false);
+
+  // PC Desktop PWA & Local Folder state
+  const isOnline = useOnlineStatus();
+  const pwa = usePWAInstall();
+  const [pcDirHandle, setPcDirHandle] = useState<PcDirectoryHandleLike | null>(null);
+  const [connectedFolderName, setConnectedFolderName] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const folderInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', darkMode);
@@ -390,6 +414,102 @@ export default function App() {
     }
     e.target.value = '';
   };
+
+  const applyLoadedPcFolder = useCallback((result: PcFolderLoadResult) => {
+    setConnectedFolderName(result.folderName);
+    setPcDirHandle(result.dirHandle);
+    if (result.discoveredClasses.length > 0) {
+      setClasses(result.discoveredClasses);
+    }
+    if (result.detectedFormat) {
+      setExportFormat(result.detectedFormat);
+    }
+    if (result.bgModel) {
+      setBgModel(result.bgModel);
+      setBgMargin(result.bgModel.margin);
+    }
+    if (result.frames.length > 0) {
+      setFrames(result.frames);
+      setActiveFrameId(result.frames[0].id);
+      setSelectedBoxId(null);
+      const extras: string[] = [];
+      if (result.importedAnnotationCount > 0) {
+        extras.push(`đọc sẵn ${result.importedAnnotationCount} tệp nhãn`);
+      }
+      if (result.bgModel) {
+        extras.push('nạp Khung Nền từ simulation.ini');
+      }
+      if (result.dirHandle) {
+        extras.push('Ctrl+S lưu thẳng ổ đĩa');
+      }
+      setStatusMessage(
+        `Đã mở thư mục "${result.folderName}": ${result.frames.length} ảnh${extras.length ? ` · ${extras.join(' · ')}` : ''}.`,
+      );
+      setPcModalOpen(false);
+    } else {
+      setStatusMessage(
+        `Thư mục "${result.folderName}" không chứa tệp ảnh PNG, JPG, BMP hoặc WEBP hợp lệ.`,
+      );
+    }
+  }, []);
+
+  const handleOpenPcDirectFolder = useCallback(async () => {
+    if (!isDirectoryPickerSupported() || isRunningInsideIframe()) {
+      folderInputRef.current?.click();
+      return;
+    }
+    try {
+      const result = await openLocalPcDirectory(classes);
+      applyLoadedPcFolder(result);
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return;
+      folderInputRef.current?.click();
+    }
+  }, [classes, applyLoadedPcFolder]);
+
+  const handleFolderInputChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const fileList = e.target.files;
+    if (!fileList || fileList.length === 0) return;
+    try {
+      const result = await loadFilesFromFolderInput(fileList, classes);
+      applyLoadedPcFolder(result);
+    } catch {
+      setStatusMessage('Không thể đọc thư mục ảnh đã chọn.');
+    } finally {
+      e.target.value = '';
+    }
+  };
+
+  const handleSaveActiveFrame = useCallback(async () => {
+    if (!activeFrame) return;
+    if (!pcDirHandle) {
+      setExportSheetOpen(true);
+      return;
+    }
+    try {
+      const savedName = await saveAnnotationToPcDirectory(
+        pcDirHandle,
+        activeFrame,
+        exportFormat,
+        classes,
+      );
+      updateFrame(activeFrame.id, (prev) => ({ ...prev, dirty: false }));
+      setStatusMessage(`Đã lưu trực tiếp ${savedName} vào thư mục "${pcDirHandle.name}".`);
+    } catch {
+      setStatusMessage('Không thể ghi trực tiếp vào thư mục PC. Đã mở bảng Xuất nhãn dự phòng.');
+      setExportSheetOpen(true);
+    }
+  }, [activeFrame, pcDirHandle, exportFormat, classes, updateFrame]);
+
+  const handleSaveSimulationIniToPc = useCallback(async () => {
+    if (!pcDirHandle || !bgModel) return;
+    try {
+      await saveSimulationIniToPcDirectory(pcDirHandle, bgModel);
+      setStatusMessage(`Đã ghi simulation.ini (Khung Nền 6 kênh) vào "${pcDirHandle.name}".`);
+    } catch {
+      setStatusMessage('Không thể ghi tệp simulation.ini vào thư mục PC.');
+    }
+  }, [pcDirHandle, bgModel]);
 
   // Step 1: Finish drawing Khung Nền (stores raw 0.5-99.5% bounds; changing margin never re-samples wrong frame!)
   const handleFinishBgRoi = useCallback(
@@ -1002,6 +1122,11 @@ export default function App() {
         setAiDrawerOpen(true);
         return;
       }
+      if (e.ctrlKey && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        void handleSaveActiveFrame();
+        return;
+      }
       if (e.ctrlKey && e.key.toLowerCase() === 'd' && selectedBoxId) {
         e.preventDefault();
         handleDuplicateBox(selectedBoxId);
@@ -1060,6 +1185,7 @@ export default function App() {
     updateFrame,
     handleDuplicateBox,
     handleRotateSelectedBox,
+    handleSaveActiveFrame,
   ]);
 
   const railBtnClass = (active: boolean) =>
@@ -1093,9 +1219,17 @@ export default function App() {
         className="hidden"
         onChange={handleUploadImages}
       />
+      <input
+        ref={folderInputRef}
+        type="file"
+        multiple
+        webkitdirectory=""
+        className="hidden"
+        onChange={handleFolderInputChange}
+      />
 
       {/* Top Bar — Clean 3-Zone Industrial Header */}
-      <header className="h-12 shrink-0 px-4 bg-white dark:bg-slate-900 border-b border-[#e5e9f0] dark:border-slate-800 flex items-center justify-between gap-4">
+      <header className="h-12 shrink-0 px-2.5 sm:px-4 bg-white dark:bg-slate-900 border-b border-[#e5e9f0] dark:border-slate-800 flex items-center justify-between gap-2 sm:gap-4">
         <div className="flex items-center gap-2 whitespace-nowrap shrink-0">
           <span className="w-2.5 h-2.5 rounded-xs bg-[#0056b3] inline-block" />
           <span className="text-sm font-bold tracking-tight text-[#0f172a] dark:text-white">
@@ -1150,15 +1284,32 @@ export default function App() {
           </button>
         </nav>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           <button
             type="button"
             onClick={() => setAuditModalOpen(true)}
+            title="Rà soát lỗi VietLabel 3.3"
             aria-label="Mở báo cáo rà soát VietLabel 3.3"
-            className="md:hidden h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-[#0056b3] dark:text-sky-400 flex items-center gap-1"
+            className="md:hidden w-8 h-8 sm:w-auto sm:px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-[#0056b3] dark:text-sky-400 flex items-center justify-center gap-1"
           >
             <ShieldAlert className="w-3.5 h-3.5" strokeWidth={1.75} />
-            Rà soát
+            <span className="hidden sm:inline">Rà soát</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setPcModalOpen(true)}
+            data-testid="open-pc-modal-btn"
+            aria-label="Cài đặt và chạy VietLabel 3.3 trên PC"
+            className={`w-8 h-8 sm:w-auto sm:px-2.5 rounded-lg border text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0 active:scale-[0.98] ${
+              pwa.isInstalled
+                ? 'border-emerald-200 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/30 text-[#059669] dark:text-emerald-400'
+                : 'border-slate-200 dark:border-slate-700 text-[#0f172a] dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800'
+            }`}
+          >
+            <Laptop className="w-3.5 h-3.5" strokeWidth={1.75} />
+            <span className="hidden sm:inline">
+              {pwa.isInstalled ? 'App PC' : pwa.isInstallable ? 'Cài trên PC' : 'Chạy trên PC'}
+            </span>
           </button>
           <button
             type="button"
@@ -1170,11 +1321,21 @@ export default function App() {
           </button>
           <button
             type="button"
-            onClick={() => setExportSheetOpen(true)}
-            className="h-8 px-3.5 rounded-lg bg-[#0056b3] hover:bg-[#004494] text-white text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 active:scale-[0.98]"
+            onClick={() => void handleSaveActiveFrame()}
+            className="h-8 px-2.5 sm:px-3.5 rounded-lg bg-[#0056b3] hover:bg-[#004494] text-white text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 active:scale-[0.98]"
           >
-            <Download className="w-3.5 h-3.5" strokeWidth={1.75} />
-            Xuất nhãn
+            {pcDirHandle ? (
+              <>
+                <Save className="w-3.5 h-3.5" strokeWidth={1.75} />
+                <span>Lưu PC</span>
+              </>
+            ) : (
+              <>
+                <Download className="w-3.5 h-3.5" strokeWidth={1.75} />
+                <span className="sm:hidden">Xuất</span>
+                <span className="hidden sm:inline">Xuất nhãn</span>
+              </>
+            )}
           </button>
         </div>
       </header>
@@ -1193,6 +1354,15 @@ export default function App() {
             </div>
             <button
               type="button"
+              onClick={() => void handleOpenPcDirectFolder()}
+              title="Mở cả thư mục ảnh & nhãn trên PC"
+              className={railBtnClass(Boolean(connectedFolderName))}
+            >
+              <FolderSync className="w-4 h-4" strokeWidth={1.75} />
+              <span>Thư mục</span>
+            </button>
+            <button
+              type="button"
               onClick={() => fileInputRef.current?.click()}
               className={railBtnClass(false)}
             >
@@ -1201,10 +1371,15 @@ export default function App() {
             </button>
             <button
               type="button"
-              onClick={() => setExportSheetOpen(true)}
+              onClick={() => void handleSaveActiveFrame()}
+              title="Lưu nhãn (Ctrl+S)"
               className={railBtnClass(false)}
             >
-              <Download className="w-4 h-4" strokeWidth={1.75} />
+              {pcDirHandle ? (
+                <Save className="w-4 h-4" strokeWidth={1.75} />
+              ) : (
+                <Download className="w-4 h-4" strokeWidth={1.75} />
+              )}
               <span>Lưu nhãn</span>
             </button>
             <button
@@ -1928,6 +2103,26 @@ export default function App() {
       <ShortcutsSheet open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
 
       <BenchmarkQaSheet open={benchmarkOpen} onClose={() => setBenchmarkOpen(false)} />
+
+      <PcDesktopModal
+        open={pcModalOpen}
+        isOnline={isOnline}
+        isInstallable={pwa.isInstallable}
+        isInstalled={pwa.isInstalled}
+        isElectron={pwa.isElectron}
+        isIOS={pwa.isIOS}
+        isInIframe={pwa.isInIframe}
+        connectedFolderName={connectedFolderName}
+        hasDirectSave={Boolean(pcDirHandle)}
+        bgModel={bgModel}
+        onPromptInstall={pwa.promptInstall}
+        onOpenDirectFolder={() => void handleOpenPcDirectFolder()}
+        onOpenFallbackFolder={() => folderInputRef.current?.click()}
+        onSaveSimulationIni={() => void handleSaveSimulationIniToPc()}
+        onClose={() => setPcModalOpen(false)}
+      />
+
+      <OfflineIndicator isOnline={isOnline} />
     </div>
   );
 }
