@@ -341,13 +341,14 @@ export default function App() {
     if (!fileList || fileList.length === 0) return;
 
     const loaded: ImageFrame[] = [];
+    let failedCount = 0;
     for (const file of Array.from(fileList)) {
       const url = URL.createObjectURL(file);
       try {
         const img = await new Promise<HTMLImageElement>((resolve, reject) => {
           const el = new Image();
           el.onload = () => resolve(el);
-          el.onerror = reject;
+          el.onerror = () => reject(new Error(`Không thể đọc tệp ảnh: ${file.name}`));
           el.src = url;
         });
         const c = document.createElement('canvas');
@@ -368,6 +369,8 @@ export default function App() {
           verified: false,
           dirty: false,
         });
+      } catch {
+        failedCount++;
       } finally {
         URL.revokeObjectURL(url);
       }
@@ -377,7 +380,13 @@ export default function App() {
       setFrames((prev) => [...loaded, ...prev]);
       setActiveFrameId(loaded[0].id);
       setSelectedBoxId(null);
-      setStatusMessage(`Đã nạp ${loaded.length} ảnh mới từ máy (${loaded[0].name}).`);
+      setStatusMessage(
+        failedCount > 0
+          ? `Đã nạp ${loaded.length} ảnh mới (${loaded[0].name}) · bỏ qua ${failedCount} tệp không đọc được.`
+          : `Đã nạp ${loaded.length} ảnh mới từ máy (${loaded[0].name}).`,
+      );
+    } else if (failedCount > 0) {
+      setStatusMessage(`Không thể đọc ${failedCount} tệp đã chọn. Vui lòng chọn ảnh PNG, JPG hoặc BMP hợp lệ.`);
     }
     e.target.value = '';
   };
@@ -896,7 +905,13 @@ export default function App() {
             : `Toàn bộ ảnh ${activeFrame.name} (${activeFrame.width}×${activeFrame.height} px), ${activeFrame.boxes.length} khung nhãn.`,
         }),
       });
-      const data = await res.json();
+      const rawText = await res.text();
+      let data: { answer?: string; error?: string } = {};
+      try {
+        data = rawText ? JSON.parse(rawText) : {};
+      } catch {
+        throw new Error('Máy chủ AI trả về định dạng không hợp lệ.');
+      }
       if (!res.ok) throw new Error(data.error || 'Lỗi phản hồi từ máy chủ AI.');
       return String(data.answer ?? '');
     },
@@ -923,7 +938,13 @@ export default function App() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ items, referenceImagesBase64: aiReferencePreviews, classes }),
     });
-    const data = await res.json();
+    const rawText = await res.text();
+    let data: { reviews?: unknown; error?: string } = {};
+    try {
+      data = rawText ? JSON.parse(rawText) : {};
+    } catch {
+      throw new Error('Máy chủ AI trả về định dạng không hợp lệ.');
+    }
     if (!res.ok) throw new Error(data.error || 'Lỗi khi AI duyệt khung.');
     const rawReviews: Array<{
       boxId: string;

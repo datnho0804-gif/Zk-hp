@@ -154,7 +154,22 @@ export const ExportSheet: React.FC<{
       : 'simulation.ini';
 
   const handleCopy = async () => {
-    await navigator.clipboard.writeText(activeContent);
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(activeContent);
+      } else {
+        throw new Error('clipboard unavailable');
+      }
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = activeContent;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+    }
     setCopied(true);
     setTimeout(() => setCopied(false), 1800);
   };

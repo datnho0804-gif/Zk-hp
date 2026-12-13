@@ -33,7 +33,22 @@ export const AuditReportModal: React.FC<AuditReportModalProps> = ({ open, onClos
   const p1Count = AUDIT_FINDINGS.filter((f) => f.severity === 'P1').length;
 
   const handleCopyTheme = async () => {
-    await navigator.clipboard.writeText(MODERN_CSHARP_THEME_SNIPPET);
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(MODERN_CSHARP_THEME_SNIPPET);
+      } else {
+        throw new Error('clipboard unavailable');
+      }
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = MODERN_CSHARP_THEME_SNIPPET;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+    }
     setCopiedTheme(true);
     setTimeout(() => setCopiedTheme(false), 1800);
   };
