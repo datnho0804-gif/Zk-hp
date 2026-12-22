@@ -51,6 +51,7 @@ import {
   type ImageFrame,
   type Rect,
   type RgbnMode,
+  type SegmentedObject,
   type SimulationParams,
   type ToolMode,
 } from './vision/types';
@@ -60,6 +61,7 @@ import {
   autoMarkFrame,
   findBoxesHitByRegion,
   findEmptyBoxIds,
+  pickGoodSampleCandidates,
   splitMultiSeedBoxes,
 } from './vision/autoMark';
 import {
@@ -660,6 +662,23 @@ export default function App() {
     setBgModel((prev) => (prev ? { ...prev, margin: nextMargin } : null));
   }, []);
 
+  /** Trả về Khung Nền hiện có; nếu chưa có thì tự học từ tối đa 24 ảnh đang mở. */
+  const ensureBgModel = useCallback((): BackgroundRoiModel | null => {
+    if (bgModel) return bgModel;
+    const sources = framesRef.current.filter((f) => f.rgba) as (ImageFrame & {
+      rgba: Uint8ClampedArray;
+    })[];
+    if (sources.length === 0) return null;
+    try {
+      const model = autoLearnBackgroundModel(sources, { margin: bgMargin, maxFrames: 24 });
+      setBgModel(model);
+      return model;
+    } catch (err) {
+      setStatusMessage(err instanceof Error ? err.message : 'Không học được nền băng tải tự động.');
+      return null;
+    }
+  }, [bgModel, bgMargin]);
+
   // Step 2: Pick Good Sample
   const handlePickGoodSample = useCallback(
     (region: Rect) => {
@@ -707,53 +726,98 @@ export default function App() {
     [activeFrame, activeSegmentation, bgModel, ignoreEdge, goodSamples],
   );
 
-  // Learn all good samples on current image with IoU > 0.5 dedup (fixes C# P1-3)
-  const handleLearnAllGoodOnCurrent = useCallback(() => {
-    if (!activeFrame || !activeFrame.rgba) return;
-    if (!bgModel) {
-      setStatusMessage('Hãy vẽ Bước 1 · Khung Nền trên băng tải trống trước khi học mẫu Tốt.');
-      return;
-    }
-    const seg = segmentImage(activeFrame.rgba, activeFrame.width, activeFrame.height, bgModel, {
-      ignoreEdge,
-    });
+  /** Thêm các hạt Tốt (đã lọc trùng IoU > 0,5) vào danh sách mẫu; trả về số mẫu thêm được. */
+  const appendGoodCandidates = (
+    list: GoodSample[],
+    frame: ImageFrame & { rgba: Uint8ClampedArray },
+    cands: SegmentedObject[],
+    limit = Infinity,
+  ): number => {
     let added = 0;
-    const nextList = [...goodSamples];
-    for (const cand of seg.candidates) {
-      if (
-        nextList.some((s) => s.imageId === activeFrame.id && computeIoU(s.rect, cand.rect) > 0.5)
-      ) {
-        continue;
-      }
-      const thumb = cropRegionToDataUrl(
-        activeFrame.rgba,
-        activeFrame.width,
-        activeFrame.height,
-        cand.rect,
-        1.5,
-      );
-      nextList.push({
-        id: `gs-${activeFrame.id}-${cand.id}-${Date.now()}`,
-        index: nextList.length + 1,
-        imageId: activeFrame.id,
+    for (const cand of cands) {
+      if (added >= limit) break;
+      if (list.some((s) => s.imageId === frame.id && computeIoU(s.rect, cand.rect) > 0.5)) continue;
+      list.push({
+        id: `gs-${frame.id}-${cand.id}-${Date.now()}-${list.length}`,
+        index: list.length + 1,
+        imageId: frame.id,
         rect: cand.rect,
         centroid: cand.centroid,
         features: cand.features,
-        thumbnailDataUrl: thumb,
+        thumbnailDataUrl: cropRegionToDataUrl(frame.rgba, frame.width, frame.height, cand.rect, 1.5),
       });
       added++;
     }
+    return added;
+  };
+
+  // Học mọi hạt Tốt trên ảnh hiện tại (lọc trùng IoU > 0,5; bỏ hạt nằm trong khung lỗi đã gán)
+  const handleLearnAllGoodOnCurrent = useCallback(() => {
+    if (!activeFrame || !activeFrame.rgba) return;
+    const model = ensureBgModel();
+    if (!model) {
+      setStatusMessage('Chưa học được nền băng tải. Hãy bấm "Tự học" ở Bước 1 hoặc vẽ Khung Nền.');
+      return;
+    }
+    const cands = pickGoodSampleCandidates(activeFrame as ImageFrame & { rgba: Uint8ClampedArray }, model, activeFrame.boxes, GOOD_LABEL, { ignoreEdge });
+    const nextList = [...goodSamples];
+    const added = appendGoodCandidates(nextList, activeFrame as ImageFrame & { rgba: Uint8ClampedArray }, cands);
     setGoodSamples(nextList);
     setStatusMessage(
       added > 0
-        ? `Đã học thêm ${added} mẫu Tốt từ ${activeFrame.name} (tổng ${nextList.length} mẫu).`
-        : `Tất cả hạt trên ${activeFrame.name} đã có trong bộ mẫu Tốt (đã lọc trùng IoU > 0,5).`,
+        ? `Đã học thêm ${added} mẫu Tốt từ ${activeFrame.name} (tổng ${nextList.length} mẫu, đã bỏ hạt trong khung lỗi).`
+        : `Không có hạt Tốt mới trên ${activeFrame.name} (đã có trong bộ mẫu hoặc nằm trong khung lỗi).`,
     );
-  }, [activeFrame, bgModel, ignoreEdge, goodSamples]);
+  }, [activeFrame, ensureBgModel, ignoreEdge, goodSamples]);
+
+  // Học mẫu Tốt từ nhiều ảnh đã gán nhãn: người dùng chỉ đóng khung tạp chất, nên hạt ngoài khung là hạt Tốt.
+  const handleAutoLearnGood = useCallback(async () => {
+    const model = ensureBgModel();
+    if (!model) {
+      setStatusMessage('Chưa có ảnh nào để học. Hãy mở thư mục ảnh trước.');
+      return;
+    }
+    const loaded = framesRef.current.filter((f) => f.rgba) as (ImageFrame & { rgba: Uint8ClampedArray })[];
+    const labeled = loaded.filter((f) => f.boxes.some((b) => b.label !== GOOD_LABEL));
+    const pool = labeled.length > 0 ? labeled : loaded;
+    const MAX_IMAGES = 12;
+    const MAX_SAMPLES = 80;
+    const step = Math.max(1, pool.length / MAX_IMAGES);
+    const chosen: typeof pool = [];
+    for (let i = 0; i < pool.length && chosen.length < MAX_IMAGES; i += step) chosen.push(pool[Math.floor(i)]);
+    const perImage = Math.max(3, Math.ceil(MAX_SAMPLES / Math.max(1, chosen.length)));
+    const nextList = [...goodSamples];
+    let added = 0;
+    for (let i = 0; i < chosen.length; i++) {
+      const f = chosen[i];
+      setBatchProgress({ running: true, current: i + 1, total: chosen.length, fileName: f.name });
+      await new Promise((r) => setTimeout(r, 30));
+      const cands = pickGoodSampleCandidates(f, model, f.boxes, GOOD_LABEL, { ignoreEdge });
+      added += appendGoodCandidates(nextList, f, cands, Math.min(perImage, MAX_SAMPLES - added));
+      if (added >= MAX_SAMPLES) break;
+    }
+    setBatchProgress(null);
+    setGoodSamples(nextList);
+    const note =
+      labeled.length > 0
+        ? `từ ${chosen.length} ảnh đã gán nhãn`
+        : `từ ${chosen.length} ảnh (chưa ảnh nào có khung lỗi, nên coi mọi hạt là Tốt; hãy soát lại)`;
+    setStatusMessage(
+      added > 0
+        ? `Đã học ${added} mẫu Tốt ${note}, tổng ${nextList.length} mẫu. Giờ có thể bấm "Phát hiện".`
+        : 'Không tìm thấy hạt Tốt mới để học.',
+    );
+  }, [ensureBgModel, goodSamples, ignoreEdge]);
 
   // Step 3: Anomaly Detection
   const handleDetectCurrent = useCallback(() => {
-    if (!activeFrame || !activeFrame.rgba || !bgModel) return;
+    if (!activeFrame || !activeFrame.rgba) return;
+    if (goodSamples.length < 10) {
+      setStatusMessage('Cần ít nhất 10 mẫu Tốt. Hãy bấm "Học mẫu Tốt từ các ảnh đã gán nhãn" ở Bước 2.');
+      return;
+    }
+    const bgModel = ensureBgModel();
+    if (!bgModel) return;
     const trimmedLabel = defectLabel.trim() || REJECT_LABEL;
     if (!classes.includes(trimmedLabel)) {
       setClasses((prev) => [...prev, trimmedLabel]);
@@ -789,6 +853,7 @@ export default function App() {
       setStatusMessage(err instanceof Error ? err.message : 'Lỗi phát hiện mẫu khác thường.');
     }
   }, [
+    ensureBgModel,
     activeFrame,
     bgModel,
     defectLabel,
@@ -802,7 +867,12 @@ export default function App() {
   ]);
 
   const handleDetectBatch = useCallback(async () => {
-    if (!bgModel || goodSamples.length < 10) return;
+    if (goodSamples.length < 10) {
+      setStatusMessage('Cần ít nhất 10 mẫu Tốt. Hãy bấm "Học mẫu Tốt từ các ảnh đã gán nhãn" ở Bước 2.');
+      return;
+    }
+    const bgModel = ensureBgModel();
+    if (!bgModel) return;
     batchCancelRef.current = false;
     const trimmedLabel = defectLabel.trim() || REJECT_LABEL;
     if (!classes.includes(trimmedLabel)) {
@@ -815,7 +885,8 @@ export default function App() {
       const f = frames[i];
       setBatchProgress({ running: true, current: i + 1, total: frames.length, fileName: f.name });
       await new Promise((r) => setTimeout(r, 80));
-      if (batchCancelRef.current || !f.rgba) break;
+      if (batchCancelRef.current) break;
+      if (!f.rgba) continue;
       const res = runAnomalyDetection({
         imageId: f.id,
         rgba: f.rgba,
@@ -851,6 +922,7 @@ export default function App() {
         : `Hoàn tất quét ${frames.length} ảnh: phát hiện tổng cộng ${totalNew} khung lỗi (${trimmedLabel}).`,
     );
   }, [
+    ensureBgModel,
     bgModel,
     goodSamples,
     defectLabel,
@@ -1110,23 +1182,6 @@ export default function App() {
   );
 
   // ---------- Đánh dấu tự động, tách khung, xóa nhanh (tương đương bản Windows) ----------
-
-  /** Trả về Khung Nền hiện có; nếu chưa có thì tự học từ tối đa 24 ảnh đang mở. */
-  const ensureBgModel = useCallback((): BackgroundRoiModel | null => {
-    if (bgModel) return bgModel;
-    const sources = framesRef.current.filter((f) => f.rgba) as (ImageFrame & {
-      rgba: Uint8ClampedArray;
-    })[];
-    if (sources.length === 0) return null;
-    try {
-      const model = autoLearnBackgroundModel(sources, { margin: bgMargin, maxFrames: 24 });
-      setBgModel(model);
-      return model;
-    } catch (err) {
-      setStatusMessage(err instanceof Error ? err.message : 'Không học được nền băng tải tự động.');
-      return null;
-    }
-  }, [bgModel, bgMargin]);
 
   const describeAutoBg = (model: BackgroundRoiModel) => {
     const rails = model.ignoreXRanges ?? [];
@@ -2444,6 +2499,7 @@ export default function App() {
                 setToolMode((m) => (m === 'pickGoodSample' ? 'select' : 'pickGoodSample'))
               }
               onLearnAllGoodOnCurrent={handleLearnAllGoodOnCurrent}
+              onAutoLearnGood={handleAutoLearnGood}
               onOpenGoodSamplesModal={() => setGoodSamplesModalOpen(true)}
               onClearGoodSamples={() => {
                 setGoodSamples([]);

@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   AlertCircle,
   Check,
+  KeyRound,
   Loader2,
   MessageSquare,
   Send,
@@ -29,6 +30,138 @@ export interface CloudAiDrawerProps {
   onApplyAiLabels: (updates: { boxId: string; newLabel: string }[]) => void;
   onDeleteReviewedBoxes: (boxIds: string[]) => void;
 }
+
+interface AiKeyStatus {
+  configured: boolean;
+  source: 'env' | 'saved' | 'none';
+  canSaveKey: boolean;
+}
+
+/** Ô nhập khóa Gemini API: bản .exe lưu khóa trên máy; bản web chỉ báo trạng thái. */
+const AiKeyBox: React.FC<{ open: boolean }> = ({ open }) => {
+  const [status, setStatus] = useState<AiKeyStatus | null>(null);
+  const [statusError, setStatusError] = useState<string | null>(null);
+  const [editing, setEditing] = useState(false);
+  const [keyInput, setKeyInput] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  const loadStatus = useCallback(async () => {
+    try {
+      const res = await fetch('/api/ai/status');
+      const data = (await res.json()) as AiKeyStatus;
+      setStatus(data);
+      setStatusError(null);
+    } catch {
+      setStatus(null);
+      setStatusError('Không kết nối được máy chủ AI của ứng dụng. Hãy mở lại HPLabel.');
+    }
+  }, []);
+
+  useEffect(() => {
+    if (open) loadStatus();
+  }, [open, loadStatus]);
+
+  const saveKey = async (key: string) => {
+    setSaving(true);
+    setStatusError(null);
+    try {
+      const res = await fetch('/api/ai/key', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ key }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Không lưu được khóa.');
+      setStatus(data as AiKeyStatus);
+      setKeyInput('');
+      setEditing(false);
+    } catch (err) {
+      setStatusError(err instanceof Error ? err.message : 'Không lưu được khóa.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  if (statusError && !status) {
+    return (
+      <div className="px-4 py-2 border-b border-[#e5e9f0] dark:border-slate-800 text-xs text-red-700 dark:text-red-300 flex items-start gap-2">
+        <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+        <span>{statusError}</span>
+      </div>
+    );
+  }
+  if (!status) return null;
+  if (status.configured && !editing) {
+    return (
+      <div className="px-4 py-2 border-b border-[#e5e9f0] dark:border-slate-800 flex items-center justify-between gap-2 text-xs text-[#556378] dark:text-slate-400">
+        <span className="flex items-center gap-1.5">
+          <KeyRound className="w-3.5 h-3.5 text-emerald-600" strokeWidth={1.75} />
+          {status.source === 'env' ? 'Đã có khóa Gemini API (biến môi trường).' : 'Đã lưu khóa Gemini API trên máy này.'}
+        </span>
+        {status.canSaveKey && status.source === 'saved' && (
+          <button type="button" onClick={() => setEditing(true)} className="text-[#0056b3] dark:text-sky-400 font-medium hover:underline">
+            Đổi khóa
+          </button>
+        )}
+      </div>
+    );
+  }
+  if (!status.canSaveKey) {
+    return (
+      <div className="px-4 py-2 border-b border-[#e5e9f0] dark:border-slate-800 text-xs text-amber-700 dark:text-amber-300 flex items-start gap-2">
+        <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+        <span>Máy chủ chưa có khóa Gemini API. Người quản trị cần đặt biến GEMINI_API_KEY rồi khởi động lại máy chủ.</span>
+      </div>
+    );
+  }
+  return (
+    <form
+      className="px-4 py-3 border-b border-[#e5e9f0] dark:border-slate-800 space-y-2"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (keyInput.trim()) saveKey(keyInput.trim());
+      }}
+    >
+      <label htmlFor="gemini-api-key" className="flex items-center gap-1.5 text-xs font-semibold text-[#0f172a] dark:text-slate-100">
+        <KeyRound className="w-3.5 h-3.5" strokeWidth={1.75} />
+        Khóa Gemini API
+      </label>
+      <p className="text-[11px] text-[#556378] dark:text-slate-400 leading-relaxed">
+        Lấy khóa miễn phí tại aistudio.google.com (mục Get API key). Khóa chỉ lưu trên máy này, đã mã hóa.
+      </p>
+      <div className="flex items-center gap-2">
+        <input
+          id="gemini-api-key"
+          type="password"
+          autoComplete="off"
+          spellCheck={false}
+          value={keyInput}
+          onChange={(e) => setKeyInput(e.target.value)}
+          placeholder="Dán khóa bắt đầu bằng AIza..."
+          className="flex-1 min-w-0 min-h-[36px] px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-[#0f172a] dark:text-slate-100"
+        />
+        <button
+          type="submit"
+          disabled={saving || !keyInput.trim()}
+          className="min-h-[36px] px-3 rounded-lg bg-[#0056b3] hover:bg-[#004494] text-white text-xs font-semibold disabled:opacity-45"
+        >
+          {saving ? 'Đang lưu...' : 'Lưu khóa'}
+        </button>
+      </div>
+      {editing && (
+        <div className="flex items-center gap-3 text-[11px]">
+          <button type="button" onClick={() => setEditing(false)} className="text-[#556378] dark:text-slate-400 hover:underline">
+            Hủy
+          </button>
+          <button type="button" onClick={() => saveKey('')} className="text-red-600 hover:underline">
+            Xóa khóa đã lưu
+          </button>
+        </div>
+      )}
+      {statusError && <p className="text-[11px] text-red-600 dark:text-red-400">{statusError}</p>}
+    </form>
+  );
+};
 
 export const CloudAiDrawer: React.FC<CloudAiDrawerProps> = ({
   open,
@@ -150,6 +283,8 @@ export const CloudAiDrawer: React.FC<CloudAiDrawerProps> = ({
           </button>
         </div>
       </div>
+
+      <AiKeyBox open={open} />
 
       {/* First-Time External Send Confirmation (README 3.3 requirement) */}
       {!hasConfirmedExternalSend ? (
