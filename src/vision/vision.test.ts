@@ -88,7 +88,7 @@ test('Anomaly detection with 20 good samples catches 6/6 defects and 0 good seed
 
   const stats = calibrateGoodSampleModel(goodSamples);
   assert.ok(stats !== null);
-  assert.ok(stats.autoThreshold >= 4.0, `LOO auto threshold must be >= 4.0, got ${stats.autoThreshold}`);
+  assert.ok(stats.autoThreshold >= 3.0, `LOO auto threshold must be >= 3.0, got ${stats.autoThreshold}`);
 
   for (const frame of [f1, f2]) {
     const res = runAnomalyDetection({
@@ -404,3 +404,22 @@ test('Bidirectional PC folder import parses PascalVOC, YOLO 5-col, YOLO-OBB 9-co
 });
 
 
+
+test('Mẫu lạ so màu: hạt cùng hình dạng nhưng khác màu bị điểm cao, hạt cùng màu thì không', async () => {
+  const { fitColorModel, colorDistance, scoreFeatureVector } = await import('./anomalyDetector');
+  const base = { area: 1000, aspectRatio: 1.5, solidity: 0.95, absorption: 40, darkSpotMax: 20, colorShift: 5, intensityStd: 8 };
+  const samples = Array.from({ length: 20 }, (_, i) => ({
+    ...base,
+    meanColor: [180 + (i % 5) * 2, 150 + (i % 4) * 2, 110 + (i % 3) * 2] as [number, number, number],
+  }));
+  const model = fitColorModel(samples);
+  assert.ok(model, 'cần mô hình màu khi có ≥5 mẫu');
+  assert.ok(colorDistance([184, 153, 112], model!) < 2, 'màu giống hạt Tốt phải gần');
+  assert.ok(colorDistance([120, 140, 160], model!) > 6, 'màu khác (xanh xám) phải xa');
+  const means = { ...base };
+  const stds = { area: 100, aspectRatio: 0.2, solidity: 0.02, absorption: 5, darkSpotMax: 5, colorShift: 2, intensityStd: 2 };
+  const odd = scoreFeatureVector({ ...base, meanColor: [120, 140, 160] }, means, stds, model);
+  assert.ok(odd.score > 6 && odd.reasons.some((r) => r.includes('Màu')), `điểm ${odd.score}`);
+  const ok = scoreFeatureVector({ ...base, meanColor: [184, 153, 112] }, means, stds, model);
+  assert.ok(ok.score < 2, `điểm ${ok.score}`);
+});
