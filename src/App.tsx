@@ -74,6 +74,7 @@ import { calibrateGoodSampleModel, runAnomalyDetection } from './vision/anomalyD
 import { addFeaturePoint, moveBoxClamped, rotateBox } from './vision/boxOperations';
 import { CanvasViewport } from './components/CanvasViewport';
 import { AnomalySetupPanel } from './components/AnomalySetupPanel';
+import { AutoMarkMenu, type AutoMarkKind } from './components/AutoMarkMenu';
 import { CloudAiDrawer } from './components/CloudAiDrawer';
 import { BottomInfoBar } from './components/BottomInfoBar';
 import {
@@ -228,6 +229,14 @@ export default function App() {
   const [toolMode, setToolMode] = useState<ToolMode>('select');
   const [selectedBoxId, setSelectedBoxId] = useState<string | null>(null);
   const [defaultLabel, setDefaultLabel] = useState<string>(REJECT_LABEL);
+  // Đánh dấu tự động: gán hạt tìm được là hạt tốt hay hạt phế (nhớ giữa các lần mở app).
+  const [autoMarkKind, setAutoMarkKind] = useState<AutoMarkKind>(() =>
+    savedPrefs?.autoMarkKind === 'reject' ? 'reject' : 'good',
+  );
+  const [autoMarkRejectChoice, setAutoMarkRejectChoice] = useState<string>(() =>
+    typeof savedPrefs?.autoMarkRejectLabel === 'string' ? savedPrefs.autoMarkRejectLabel : '',
+  );
+  const [autoMarkMenuOpen, setAutoMarkMenuOpen] = useState(false);
   const [useDefaultLabel, setUseDefaultLabel] = useState<boolean>(true);
   const [maxXyPoints, setMaxXyPoints] = useState<number>(3);
   const [exportFormat, setExportFormat] = useState<ExportFormat>('PascalVOC');
@@ -328,12 +337,20 @@ export default function App() {
     try {
       localStorage.setItem(
         UI_PREFS_KEY,
-        JSON.stringify({ darkMode, bottomBarVisible, collapsedCols, sharpenPercent, pixelZoom }),
+        JSON.stringify({
+          darkMode,
+          bottomBarVisible,
+          collapsedCols,
+          sharpenPercent,
+          pixelZoom,
+          autoMarkKind,
+          autoMarkRejectLabel: autoMarkRejectChoice,
+        }),
       );
     } catch {
       // Ignore storage quota errors
     }
-  }, [darkMode, bottomBarVisible, collapsedCols, sharpenPercent, pixelZoom]);
+  }, [darkMode, bottomBarVisible, collapsedCols, sharpenPercent, pixelZoom, autoMarkKind, autoMarkRejectChoice]);
 
   const filteredFrames = useMemo(
     () =>
@@ -1216,12 +1233,39 @@ export default function App() {
     }
   }, [bgMargin]);
 
-  // Đánh dấu tự động luôn gán nhãn hạt tốt "Tot" (thêm vào danh sách lớp nếu thư mục chưa có),
-  // để không gán nhầm cả hạt tốt thành lớp đầu tiên của thư mục (ví dụ "tap_chat").
-  const autoMarkLabel = GOOD_LABEL;
+  // Nhãn cho đánh dấu tự động. Hạt tốt luôn là "Tot". Hạt phế ưu tiên lớp người dùng chọn,
+  // rồi đến lớp lỗi đầu tiên của thư mục (ví dụ "tap_chat"), cuối cùng là "phế".
+  const autoMarkRejectOptions = useMemo(() => {
+    const opts = classes.filter((c) => c !== GOOD_LABEL);
+    return opts.length > 0 ? opts : [REJECT_LABEL];
+  }, [classes]);
+  // Chưa chọn thì lấy lớp lỗi dùng nhiều nhất trong nhãn đã có của thư mục (ví dụ "tap_chat").
+  const mostUsedRejectLabel = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const f of frames) {
+      for (const b of f.boxes) {
+        if (b.label !== GOOD_LABEL) counts.set(b.label, (counts.get(b.label) ?? 0) + 1);
+      }
+    }
+    let best = '';
+    let bestCount = 0;
+    for (const [label, n] of counts) {
+      if (n > bestCount) {
+        best = label;
+        bestCount = n;
+      }
+    }
+    return best;
+  }, [frames]);
+  const autoMarkRejectLabel = autoMarkRejectOptions.includes(autoMarkRejectChoice)
+    ? autoMarkRejectChoice
+    : autoMarkRejectOptions.includes(mostUsedRejectLabel)
+      ? mostUsedRejectLabel
+      : autoMarkRejectOptions[0];
+  const autoMarkLabel = autoMarkKind === 'good' ? GOOD_LABEL : autoMarkRejectLabel;
   const ensureGoodClass = useCallback(() => {
-    setClasses((prev) => (prev.includes(GOOD_LABEL) ? prev : [...prev, GOOD_LABEL]));
-  }, []);
+    setClasses((prev) => (prev.includes(autoMarkLabel) ? prev : [...prev, autoMarkLabel]));
+  }, [autoMarkLabel]);
 
   const handleAutoMarkCurrent = useCallback(() => {
     if (!activeFrame || !activeFrame.rgba) return;
@@ -1288,7 +1332,7 @@ export default function App() {
     setBatchProgress(null);
     const prefix = !hadModel && model ? `${describeAutoBg(model)} ` : '';
     setStatusMessage(
-      `${prefix}Đánh dấu tự động toàn bộ (Shift+R): thêm ${total} khung trên ${touched}/${list.length} ảnh. Ctrl+Z để hoàn tác.`,
+      `${prefix}Đánh dấu tự động toàn bộ (Shift+R): thêm ${total} khung "${autoMarkLabel}" trên ${touched}/${list.length} ảnh. Ctrl+Z để hoàn tác.`,
     );
   }, [bgModel, ensureBgModel, ensureGoodClass, pushUndo, autoMarkLabel, useObb, ignoreEdge, updateFrame]);
 
@@ -2032,12 +2076,14 @@ export default function App() {
             </div>
             <button
               type="button"
-              onClick={handleAutoMarkCurrent}
-              title="Đánh dấu tự động mọi hạt trên ảnh này (R). Shift+R: toàn bộ ảnh. Chưa có Khung Nền thì tự học nền từ 24 ảnh."
-              className={railBtnClass(false)}
+              onClick={() => setAutoMarkMenuOpen((v) => !v)}
+              aria-expanded={autoMarkMenuOpen}
+              data-automark-toggle
+              title={`Đánh dấu tự động: chọn hạt tốt/hạt phế và ảnh này/tất cả ảnh. Đang gán nhãn "${autoMarkLabel}". Phím R: ảnh này, Shift+R: tất cả ảnh.`}
+              className={railBtnClass(autoMarkMenuOpen)}
             >
               <ListChecks className="w-4 h-4" strokeWidth={1.75} />
-              <span>Đánh dấu (R)</span>
+              <span>Đánh dấu</span>
             </button>
             <button
               type="button"
@@ -2145,15 +2191,6 @@ export default function App() {
             </button>
             <button
               type="button"
-              onClick={() => void handleAutoMarkAll()}
-              title="Đánh dấu tự động toàn bộ ảnh (Shift+R)"
-              className={railBtnClass(false)}
-            >
-              <ListChecks className="w-4 h-4" strokeWidth={1.75} />
-              <span>Đánh dấu hết</span>
-            </button>
-            <button
-              type="button"
               onClick={() => void handleSplitAll()}
               title="Tách khung ôm nhiều hạt: toàn bộ ảnh (hỏi trước, sao lưu nhãn cũ)"
               className={railBtnClass(false)}
@@ -2237,6 +2274,27 @@ export default function App() {
             </button>
           </div>
         </aside>
+
+        <AutoMarkMenu
+          open={autoMarkMenuOpen}
+          kind={autoMarkKind}
+          goodLabel={GOOD_LABEL}
+          rejectLabel={autoMarkRejectLabel}
+          rejectOptions={autoMarkRejectOptions}
+          imageCount={frames.filter((f) => f.rgba).length}
+          busy={Boolean(batchProgress?.running)}
+          onChangeKind={setAutoMarkKind}
+          onChangeRejectLabel={setAutoMarkRejectChoice}
+          onMarkCurrent={() => {
+            setAutoMarkMenuOpen(false);
+            handleAutoMarkCurrent();
+          }}
+          onMarkAll={() => {
+            setAutoMarkMenuOpen(false);
+            void handleAutoMarkAll();
+          }}
+          onClose={() => setAutoMarkMenuOpen(false)}
+        />
 
         {/* Center Column: Image Header Bar + Canvas + Bottom Info Bar */}
         <main className="flex-1 flex flex-col min-w-0 overflow-hidden">
