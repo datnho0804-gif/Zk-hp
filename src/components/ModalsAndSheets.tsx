@@ -336,7 +336,7 @@ export const ShortcutsSheet: React.FC<{ open: boolean; onClose: () => void }> = 
           <div className="flex items-center gap-2">
             <Keyboard className="w-4 h-4 text-[#0056b3]" strokeWidth={1.75} />
             <h3 className="text-sm font-semibold text-[#0f172a] dark:text-slate-100">
-              Phím tắt & Thao tác chuột — VietLabel 3.3
+              Phím tắt & Thao tác chuột — HPLabel 3.3
             </h3>
           </div>
           <button
@@ -511,7 +511,7 @@ export const BenchmarkQaSheet: React.FC<{ open: boolean; onClose: () => void }> 
           <div className="flex items-center gap-2">
             <FlaskConical className="w-4 h-4 text-[#0056b3]" strokeWidth={1.75} />
             <h3 className="text-sm font-semibold text-[#0f172a] dark:text-slate-100">
-              Kiểm thử tự động thuật toán VietLabel 3.3 trên ảnh X600
+              Kiểm thử tự động thuật toán HPLabel 3.3 trên ảnh X600
             </h3>
           </div>
           <button

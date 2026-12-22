@@ -61,7 +61,7 @@ export const AuditReportModal: React.FC<AuditReportModalProps> = ({ open, onClos
       <div
         role="dialog"
         aria-modal="true"
-        aria-label="Báo cáo rà soát mã nguồn VietLabel 3.3"
+        aria-label="Báo cáo rà soát mã nguồn HPLabel 3.3"
         onClick={(e) => e.stopPropagation()}
         className="w-full sm:max-w-4xl bg-white dark:bg-slate-900 rounded-t-[24px] sm:rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xl max-h-[88vh] flex flex-col overflow-hidden"
       >
@@ -75,7 +75,7 @@ export const AuditReportModal: React.FC<AuditReportModalProps> = ({ open, onClos
             <ShieldAlert className="w-4 h-4 text-[#0056b3]" strokeWidth={1.75} />
             <div>
               <h3 className="text-sm font-semibold text-[#0f172a] dark:text-slate-100">
-                Báo cáo rà soát VietLabel 3.3 (C# 5 / WinForms · 26 tệp)
+                Báo cáo rà soát HPLabel 3.3 (C# 5 / WinForms · 26 tệp)
               </h3>
               <p className="text-[11px] text-[#556378] dark:text-slate-400">
                 Nguyên nhân các tính năng không hoạt động trên bản desktop & bản sửa lỗi đã áp dụng

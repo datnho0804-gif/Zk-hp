@@ -53,7 +53,7 @@ async function createMainWindow() {
     height: 900,
     minWidth: 1024,
     minHeight: 680,
-    title: 'VietLabel 3.3 — Hợp Phát X600 Desktop',
+    title: 'HPLabel 3.3 — Hợp Phát X600 Desktop',
     backgroundColor: '#11161f',
     autoHideMenuBar: false,
     webPreferences: {
@@ -70,7 +70,7 @@ async function createMainWindow() {
       submenu: [
         { label: 'Tải lại giao diện', role: 'reload' },
         { type: 'separator' },
-        { label: 'Thoát VietLabel 3.3', role: 'quit' },
+        { label: 'Thoát HPLabel 3.3', role: 'quit' },
       ],
     },
     {
@@ -92,7 +92,7 @@ async function createMainWindow() {
     return { action: 'deny' };
   });
 
-  const devUrl = process.env.VIETLABEL_URL;
+  const devUrl = process.env.HPLABEL_URL || process.env.VIETLABEL_URL;
   if (devUrl) {
     await win.loadURL(devUrl);
     return;

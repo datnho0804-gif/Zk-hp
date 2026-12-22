@@ -112,7 +112,7 @@ export const PcDesktopModal: React.FC<PcDesktopModalProps> = ({
   const handleInstallClick = async () => {
     const outcome = await onPromptInstall();
     if (outcome === 'accepted') {
-      setInstallFeedback('Đang cài đặt VietLabel 3.3 làm ứng dụng PC độc lập.');
+      setInstallFeedback('Đang cài đặt HPLabel 3.3 làm ứng dụng PC độc lập.');
     } else if (outcome === 'dismissed') {
       setInstallFeedback('Bạn đã đóng hộp thoại cài đặt. Có thể cài lại bất kỳ lúc nào.');
     } else {
@@ -134,7 +134,7 @@ export const PcDesktopModal: React.FC<PcDesktopModalProps> = ({
     const batContent = [
       '@echo off',
       'chcp 65001 >nul',
-      'title VietLabel 3.3 - Hop Phat X600 Desktop',
+      'title HPLabel 3.3 - Hop Phat X600 Desktop',
       `set "APP_URL=${currentUrl}"`,
       '',
       'set "EDGE1=%ProgramFiles(x86)%\\Microsoft\\Edge\\Application\\msedge.exe"',
@@ -160,7 +160,7 @@ export const PcDesktopModal: React.FC<PcDesktopModalProps> = ({
       ')',
       'start "" "%APP_URL%"',
     ].join('\r\n');
-    downloadTextFile('Chay-VietLabel-PC.bat', batContent);
+    downloadTextFile('Chay-HPLabel-PC.bat', batContent);
   };
 
   const handleDownloadBuildExeBat = () => {
@@ -168,7 +168,7 @@ export const PcDesktopModal: React.FC<PcDesktopModalProps> = ({
       '@echo off',
       'chcp 65001 >nul',
       'echo ======================================================',
-      'echo  DONG GOI VIETLABEL 3.3 THANH UNG DUNG WINDOWS (.EXE)',
+      'echo  DONG GOI HPLABEL 3.3 THANH UNG DUNG WINDOWS (.EXE)',
       'echo ======================================================',
       'echo.',
       'echo [1/3] Cai dat thu vien & build giao dien san pham...',
@@ -178,19 +178,19 @@ export const PcDesktopModal: React.FC<PcDesktopModalProps> = ({
       'echo [2/3] Cai dat Electron & Electron-Builder...',
       'call npm install --save-dev electron electron-builder',
       'echo.',
-      'echo [3/3] Xuat tep VietLabel-3.3-Portable.exe trong thu muc release\\...',
+      'echo [3/3] Xuat tep HPLabel-3.3-Portable.exe trong thu muc release\\...',
       'call npx electron-builder --config package-pc.json --win portable',
       'echo.',
       'echo Hoan tat! Kiem tra thu muc release\\ de chay tep .exe doc lap.',
       'pause',
     ].join('\r\n');
-    downloadTextFile('Build-VietLabel-EXE.bat', buildBat);
+    downloadTextFile('Build-HPLabel-EXE.bat', buildBat);
   };
 
   const handleDownloadPackagePcJson = () => {
     const pkgConfig = {
-      appId: 'vn.hopphat.vietlabel33',
-      productName: 'VietLabel 3.3',
+      appId: 'vn.hopphat.hplabel33',
+      productName: 'HPLabel 3.3',
       directories: {
         output: 'release',
       },
@@ -205,7 +205,7 @@ export const PcDesktopModal: React.FC<PcDesktopModalProps> = ({
             arch: ['x64'],
           },
         ],
-        artifactName: 'VietLabel-3.3-Portable.exe',
+        artifactName: 'HPLabel-3.3-Portable.exe',
       },
     };
     downloadTextFile('package-pc.json', JSON.stringify(pkgConfig, null, 2), 'application/json');
@@ -219,7 +219,7 @@ export const PcDesktopModal: React.FC<PcDesktopModalProps> = ({
       <div
         role="dialog"
         aria-modal="true"
-        aria-label="Cài đặt và chạy VietLabel 3.3 trên PC"
+        aria-label="Cài đặt và chạy HPLabel 3.3 trên PC"
         onClick={(e) => e.stopPropagation()}
         className="w-full sm:max-w-2xl max-h-[92vh] bg-white dark:bg-slate-900 rounded-t-[24px] sm:rounded-2xl border border-[#e5e9f0] dark:border-slate-800 shadow-2xl flex flex-col overflow-hidden"
       >
@@ -236,7 +236,7 @@ export const PcDesktopModal: React.FC<PcDesktopModalProps> = ({
             </div>
             <div>
               <h2 className="text-sm font-bold text-[#0f172a] dark:text-white">
-                Phần mềm VietLabel 3.3 trên PC
+                Phần mềm HPLabel 3.3 trên PC
               </h2>
               <p className="text-xs text-[#556378] dark:text-slate-400">
                 Cài ứng dụng Windows/macOS độc lập, mở thư mục ổ đĩa trực tiếp hoặc đóng gói tệp .exe
@@ -325,7 +325,7 @@ export const PcDesktopModal: React.FC<PcDesktopModalProps> = ({
                   />
                   <div className="space-y-1">
                     <p className="font-semibold text-[#059669] dark:text-emerald-400">
-                      VietLabel 3.3 đã được cài đặt ở chế độ ứng dụng PC độc lập
+                      HPLabel 3.3 đã được cài đặt ở chế độ ứng dụng PC độc lập
                     </p>
                     <p className="text-[#556378] dark:text-slate-300 leading-relaxed">
                       Phần mềm chạy trong cửa sổ riêng, lưu sẵn bộ nhớ đệm ngoại tuyến và hỗ trợ
@@ -336,7 +336,7 @@ export const PcDesktopModal: React.FC<PcDesktopModalProps> = ({
               ) : (
                 <div className="space-y-3">
                   <p className="text-[#556378] dark:text-slate-300 leading-relaxed">
-                    Cài đặt VietLabel 3.3 thành ứng dụng Windows / macOS độc lập: có biểu tượng
+                    Cài đặt HPLabel 3.3 thành ứng dụng Windows / macOS độc lập: có biểu tượng
                     trên Desktop & Start Menu, mở cửa sổ riêng không thanh địa chỉ, chạy nhanh ngay
                     cả khi xưởng không có mạng Internet.
                   </p>
@@ -348,7 +348,7 @@ export const PcDesktopModal: React.FC<PcDesktopModalProps> = ({
                       className="w-full min-h-[48px] px-4 rounded-xl bg-[#0056b3] hover:bg-[#004494] text-white font-semibold flex items-center justify-center gap-2 transition-colors active:scale-[0.98]"
                     >
                       <Download className="w-4 h-4" strokeWidth={1.75} />
-                      Cài đặt VietLabel 3.3 lên máy tính ngay
+                      Cài đặt HPLabel 3.3 lên máy tính ngay
                     </button>
                   ) : (
                     <div className="rounded-xl border border-[#e5e9f0] dark:border-slate-800 bg-[#f5f7fa] dark:bg-slate-950/60 divide-y divide-[#e5e9f0] dark:divide-slate-800">
@@ -364,7 +364,7 @@ export const PcDesktopModal: React.FC<PcDesktopModalProps> = ({
                           <ol className="list-decimal pl-4 space-y-1 text-[#556378] dark:text-slate-300 leading-relaxed">
                             <li>Nhấn nút Chia sẻ (Share) trên thanh công cụ Safari.</li>
                             <li>Chọn Thêm vào Màn hình chính (Add to Home Screen).</li>
-                            <li>Nhấn Thêm để mở VietLabel 3.3 toàn màn hình độc lập.</li>
+                            <li>Nhấn Thêm để mở HPLabel 3.3 toàn màn hình độc lập.</li>
                           </ol>
                         ) : (
                           <ol className="list-decimal pl-4 space-y-1 text-[#556378] dark:text-slate-300 leading-relaxed">
@@ -374,7 +374,7 @@ export const PcDesktopModal: React.FC<PcDesktopModalProps> = ({
                             </li>
                             <li>
                               Nhấn biểu tượng Cài đặt ứng dụng (màn hình có mũi tên tải xuống) ở góc
-                              phải thanh địa chỉ — hoặc chọn Menu → Ứng dụng → Cài đặt VietLabel
+                              phải thanh địa chỉ — hoặc chọn Menu → Ứng dụng → Cài đặt HPLabel
                               3.3.
                             </li>
                             <li>
@@ -507,7 +507,7 @@ export const PcDesktopModal: React.FC<PcDesktopModalProps> = ({
                       Cách nhanh nhất trên Windows: Trình khởi chạy App PC (.bat)
                     </div>
                     <p className="text-[#556378] dark:text-slate-400 mt-0.5">
-                      Không cần cài Node.js hay biên dịch — nhấp đúp tệp .bat để mở VietLabel 3.3
+                      Không cần cài Node.js hay biên dịch — nhấp đúp tệp .bat để mở HPLabel 3.3
                       trong cửa sổ phần mềm Windows 1440×900 riêng biệt.
                     </p>
                   </div>
@@ -518,21 +518,21 @@ export const PcDesktopModal: React.FC<PcDesktopModalProps> = ({
                   className="w-full min-h-[48px] px-4 rounded-xl bg-[#0056b3] hover:bg-[#004494] text-white font-semibold flex items-center justify-center gap-2 transition-colors active:scale-[0.98]"
                 >
                   <Download className="w-4 h-4" strokeWidth={1.75} />
-                  Tải Chay-VietLabel-PC.bat (Windows 10/11)
+                  Tải Chay-HPLabel-PC.bat (Windows 10/11)
                 </button>
               </div>
 
               <div className="rounded-xl border border-[#e5e9f0] dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800">
                 <div className="p-3.5 space-y-1.5">
                   <div className="font-semibold text-[#0f172a] dark:text-white">
-                    Đóng gói tệp VietLabel-3.3-Portable.exe chạy hoàn toàn ngoại tuyến (Electron)
+                    Đóng gói tệp HPLabel-3.3-Portable.exe chạy hoàn toàn ngoại tuyến (Electron)
                   </div>
                   <p className="text-[#556378] dark:text-slate-400 leading-relaxed">
                     Mã nguồn dự án đã tích hợp sẵn bộ khung Desktop tại{' '}
                     <code className="font-mono">electron/main.cjs</code> và{' '}
                     <code className="font-mono">electron/preload.cjs</code>. Tải bộ tập lệnh biên
                     dịch bên dưới đặt vào thư mục dự án rồi chạy{' '}
-                    <code className="font-mono">Build-VietLabel-EXE.bat</code> trên máy Windows.
+                    <code className="font-mono">Build-HPLabel-EXE.bat</code> trên máy Windows.
                   </p>
                 </div>
                 <div className="p-3.5 flex flex-wrap gap-2">
@@ -542,7 +542,7 @@ export const PcDesktopModal: React.FC<PcDesktopModalProps> = ({
                     className="h-10 px-3.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 font-medium flex items-center gap-1.5"
                   >
                     <Terminal className="w-3.5 h-3.5" strokeWidth={1.75} />
-                    Tải Build-VietLabel-EXE.bat
+                    Tải Build-HPLabel-EXE.bat
                   </button>
                   <button
                     type="button"

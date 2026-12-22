@@ -39,7 +39,7 @@ async function startServer() {
   app.use(express.json({ limit: '15mb' }));
 
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, app: 'VietLabel 3.3' });
+    res.json({ ok: true, app: 'HPLabel 3.3' });
   });
 
   // Hỏi AI về khung đang chọn hoặc cả ảnh (kèm tối đa 2 mẫu tốt đối chiếu)
@@ -61,7 +61,7 @@ async function startServer() {
 
       parts.push({
         text: [
-          'Ngữ cảnh phân tích ảnh X-ray soi hạt máy Hợp Phát X600 (VietLabel 3.3).',
+          'Ngữ cảnh phân tích ảnh X-ray soi hạt máy Hợp Phát X600 (HPLabel 3.3).',
           contextInfo ? `Thông tin bổ sung: ${String(contextInfo)}` : '',
           'Ảnh đầu tiên là ảnh mục tiêu cần đánh giá (khung đã cắt phóng to hoặc toàn bộ khung băng tải).',
           referenceImagesBase64.length > 0
@@ -104,7 +104,7 @@ async function startServer() {
         contents: { parts },
         config: {
           systemInstruction:
-            'Bạn là chuyên gia kiểm định ảnh X-ray soi hạt điều/nông sản cho máy Hợp Phát X600 trong phần mềm VietLabel 3.3. Trả lời 100% tiếng Việt ngắn gọn, rõ ràng, chuyên nghiệp, không dùng emoji. Luôn nhận xét dựa trên đặc điểm quan sát được (đốm đen, hạt vỡ/khuyết, viên đá/tạp chất mật độ cao, đổi màu, hoặc hạt đạt chuẩn).',
+            'Bạn là chuyên gia kiểm định ảnh X-ray soi hạt điều/nông sản cho máy Hợp Phát X600 trong phần mềm HPLabel 3.3. Trả lời 100% tiếng Việt ngắn gọn, rõ ràng, chuyên nghiệp, không dùng emoji. Luôn nhận xét dựa trên đặc điểm quan sát được (đốm đen, hạt vỡ/khuyết, viên đá/tạp chất mật độ cao, đổi màu, hoặc hạt đạt chuẩn).',
         },
       });
 
@@ -164,7 +164,7 @@ async function startServer() {
         contents: { parts },
         config: {
           systemInstruction:
-            'Bạn là hệ thống kiểm tra chéo nhãn X-ray VietLabel 3.3 cho máy Hợp Phát X600. Đánh giá từng khung độc lập so với mẫu tốt, đề xuất nhãn chính xác từ danh sách nhãn hợp lệ và nêu lý do ngắn gọn bằng tiếng Việt.',
+            'Bạn là hệ thống kiểm tra chéo nhãn X-ray HPLabel 3.3 cho máy Hợp Phát X600. Đánh giá từng khung độc lập so với mẫu tốt, đề xuất nhãn chính xác từ danh sách nhãn hợp lệ và nêu lý do ngắn gọn bằng tiếng Việt.',
           responseMimeType: 'application/json',
           responseSchema: {
             type: Type.ARRAY,
@@ -206,7 +206,7 @@ async function startServer() {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`VietLabel 3.3 server listening on http://0.0.0.0:${PORT}`);
+    console.log(`HPLabel 3.3 server listening on http://0.0.0.0:${PORT}`);
   });
 }
 

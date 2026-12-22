@@ -319,13 +319,13 @@ export const AnomalySetupPanel: React.FC<AnomalySetupPanelProps> = ({
               </label>
               <input
                 id="defect-label-input"
-                list="vietlabel-classes-datalist"
+                list="hplabel-classes-datalist"
                 value={defectLabel}
                 onChange={(e) => onChangeDefectLabel(e.target.value)}
                 className="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono text-[#0f172a] dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#0072CE]/30"
                 placeholder="1_tap_chat"
               />
-              <datalist id="vietlabel-classes-datalist">
+              <datalist id="hplabel-classes-datalist">
                 {classes.map((c) => (
                   <option key={c} value={c} />
                 ))}

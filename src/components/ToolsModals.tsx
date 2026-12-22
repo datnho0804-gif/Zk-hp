@@ -292,7 +292,7 @@ export const StatisticsModal: React.FC<{
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = 'thong_ke_nhan_vietlabel.csv';
+    a.download = 'thong_ke_nhan_hplabel.csv';
     a.click();
     URL.revokeObjectURL(url);
   };

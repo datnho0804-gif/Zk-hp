@@ -43,7 +43,7 @@ export function exportPascalVOC(frame: ImageFrame): string {
     '  <folder>X600_Dataset</folder>',
     `  <filename>${escapeXml(frame.name)}</filename>`,
     '  <source>',
-    '    <database>VietLabel 3.3 - Hop Phat X600</database>',
+    '    <database>HPLabel 3.3 - Hop Phat X600</database>',
     '  </source>',
     '  <size>',
     `    <width>${frame.width}</width>`,

@@ -19,8 +19,8 @@ export default defineConfig(() => {
         includeAssets: ['icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
         manifest: {
           id: '/',
-          name: 'VietLabel 3.3 — Hợp Phát X600 Desktop',
-          short_name: 'VietLabel',
+          name: 'HPLabel 3.3 — Hợp Phát X600 Desktop',
+          short_name: 'HPLabel',
           description:
             'Phần mềm PC gán nhãn ảnh PascalVOC / YOLO / YOLO-OBB / CreateML, phát hiện mẫu khác thường 6 kênh và mô phỏng AI cho máy X-ray Hợp Phát X600.',
           theme_color: '#0056b3',
