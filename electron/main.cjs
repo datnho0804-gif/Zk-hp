@@ -21,6 +21,11 @@ const MIME_TYPES = {
 };
 
 let localServer = null;
+let mainWindow = null;
+
+// Cổng cố định để origin (http://127.0.0.1:<cổng>) giữ nguyên giữa các lần mở app,
+// nhờ đó localStorage (tùy chọn giao diện) không bị mất. Nếu cổng bận thì lùi về cổng ngẫu nhiên.
+const PREFERRED_PORT = 47833;
 
 function startStaticDistServer(distDir) {
   return new Promise((resolve, reject) => {
@@ -39,16 +44,26 @@ function startStaticDistServer(distDir) {
       res.writeHead(200, { 'Content-Type': MIME_TYPES[ext] || 'application/octet-stream' });
       fs.createReadStream(filePath).pipe(res);
     });
-    server.on('error', reject);
-    server.listen(0, '127.0.0.1', () => {
-      const addr = server.address();
-      resolve({ server, port: addr.port });
-    });
+    const listen = (port) => {
+      server.once('error', (err) => {
+        if (port !== 0 && err && err.code === 'EADDRINUSE') {
+          listen(0);
+        } else {
+          reject(err);
+        }
+      });
+      server.listen(port, '127.0.0.1', () => {
+        server.removeAllListeners('error');
+        const addr = server.address();
+        resolve({ server, port: addr.port });
+      });
+    };
+    listen(PREFERRED_PORT);
   });
 }
 
 async function createMainWindow() {
-  const win = new BrowserWindow({
+  const win = (mainWindow = new BrowserWindow({
     width: 1440,
     height: 900,
     minWidth: 1024,
@@ -63,7 +78,7 @@ async function createMainWindow() {
       nodeIntegration: false,
       sandbox: true,
     },
-  });
+  }));
 
   const template = [
     {
@@ -105,7 +120,17 @@ async function createMainWindow() {
   await win.loadURL(`http://127.0.0.1:${started.port}`);
 }
 
-app.whenReady().then(createMainWindow);
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.focus();
+    }
+  });
+  app.whenReady().then(createMainWindow);
+}
 
 app.on('window-all-closed', () => {
   if (localServer) {
