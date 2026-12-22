@@ -1,9 +1,10 @@
 'use strict';
 
-const { app, BrowserWindow, Menu, shell } = require('electron');
+const { app, BrowserWindow, Menu, shell, safeStorage } = require('electron');
 const path = require('path');
 const http = require('http');
 const fs = require('fs');
+const { AiError, askCloudAi, reviewCloudAi } = require('./geminiAi.cjs');
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -27,10 +28,137 @@ let mainWindow = null;
 // nhờ đó localStorage (tùy chọn giao diện) không bị mất. Nếu cổng bận thì lùi về cổng ngẫu nhiên.
 const PREFERRED_PORT = 47833;
 
+// ---------- AI đám mây (Gemini) cho bản .exe ----------
+// Bản .exe không chạy server.ts, nên các API /api/ai/* được phục vụ ngay tại đây.
+// Khóa Gemini lấy từ biến môi trường GEMINI_API_KEY, hoặc khóa người dùng nhập trong app
+// (lưu trong thư mục dữ liệu của app, mã hóa bằng Windows DPAPI khi có thể; không nằm trong repo).
+
+function apiKeyFilePath() {
+  return path.join(app.getPath('userData'), 'gemini-api-key.bin');
+}
+
+function readStoredApiKey() {
+  try {
+    const buf = fs.readFileSync(apiKeyFilePath());
+    if (buf.length === 0) return '';
+    if (buf[0] === 0x01 && safeStorage.isEncryptionAvailable()) {
+      return safeStorage.decryptString(buf.subarray(1)).trim();
+    }
+    if (buf[0] === 0x00) return buf.subarray(1).toString('utf8').trim();
+    return '';
+  } catch {
+    return '';
+  }
+}
+
+function writeStoredApiKey(key) {
+  const file = apiKeyFilePath();
+  if (!key) {
+    try {
+      fs.unlinkSync(file);
+    } catch {
+      /* chưa có khóa thì thôi */
+    }
+    return;
+  }
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const payload = safeStorage.isEncryptionAvailable()
+    ? Buffer.concat([Buffer.from([0x01]), safeStorage.encryptString(key)])
+    : Buffer.concat([Buffer.from([0x00]), Buffer.from(key, 'utf8')]);
+  fs.writeFileSync(file, payload, { mode: 0o600 });
+}
+
+function currentApiKey() {
+  const fromEnv = (process.env.GEMINI_API_KEY || '').trim();
+  if (fromEnv) return { key: fromEnv, source: 'env' };
+  const stored = readStoredApiKey();
+  return stored ? { key: stored, source: 'saved' } : { key: '', source: 'none' };
+}
+
+function sendJson(res, status, data) {
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+  res.end(JSON.stringify(data));
+}
+
+function readJsonBody(req, limitBytes) {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks = [];
+    req.on('data', (chunk) => {
+      size += chunk.length;
+      if (size > limitBytes) {
+        reject(new AiError(413, 'Dữ liệu gửi AI quá lớn.'));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      try {
+        resolve(chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {});
+      } catch {
+        reject(new AiError(400, 'Dữ liệu gửi lên không phải JSON hợp lệ.'));
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+async function handleApiRequest(req, res, cleanUrl) {
+  if (req.method === 'GET' && cleanUrl === '/api/health') {
+    sendJson(res, 200, { ok: true, app: 'HPLabel 3.3', desktop: true });
+    return;
+  }
+  if (req.method === 'GET' && cleanUrl === '/api/ai/status') {
+    const { source } = currentApiKey();
+    sendJson(res, 200, { configured: source !== 'none', source, canSaveKey: true });
+    return;
+  }
+  if (req.method !== 'POST') {
+    sendJson(res, 404, { error: 'Không có API này.' });
+    return;
+  }
+  // Chỉ nhận JSON: trình duyệt bắt preflight CORS cho kiểu này, nên trang web lạ không gọi lén được.
+  if (!String(req.headers['content-type'] || '').toLowerCase().startsWith('application/json')) {
+    sendJson(res, 415, { error: 'Chỉ nhận dữ liệu JSON.' });
+    return;
+  }
+  try {
+    const body = await readJsonBody(req, 15 * 1024 * 1024);
+    if (cleanUrl === '/api/ai/key') {
+      const key = typeof body.key === 'string' ? body.key.trim() : '';
+      if (key && !/^[A-Za-z0-9_\-]{20,200}$/.test(key)) {
+        throw new AiError(400, 'Khóa Gemini API có ký tự không hợp lệ.');
+      }
+      writeStoredApiKey(key);
+      const { source } = currentApiKey();
+      sendJson(res, 200, { configured: source !== 'none', source, canSaveKey: true });
+      return;
+    }
+    const options = { apiKey: currentApiKey().key, model: process.env.GEMINI_MODEL };
+    if (cleanUrl === '/api/ai/ask') {
+      sendJson(res, 200, await askCloudAi(body, options));
+      return;
+    }
+    if (cleanUrl === '/api/ai/review') {
+      sendJson(res, 200, await reviewCloudAi(body, options));
+      return;
+    }
+    sendJson(res, 404, { error: 'Không có API này.' });
+  } catch (err) {
+    const status = err instanceof AiError ? err.status : 500;
+    sendJson(res, status, { error: err instanceof Error ? err.message : 'Lỗi không xác định khi gọi AI đám mây.' });
+  }
+}
+
 function startStaticDistServer(distDir) {
   return new Promise((resolve, reject) => {
     const server = http.createServer((req, res) => {
       const cleanUrl = (req.url || '/').split('?')[0];
+      if (cleanUrl.startsWith('/api/')) {
+        handleApiRequest(req, res, cleanUrl);
+        return;
+      }
       let filePath = path.join(distDir, cleanUrl === '/' ? 'index.html' : cleanUrl);
       if (!filePath.startsWith(distDir)) {
         res.writeHead(403);

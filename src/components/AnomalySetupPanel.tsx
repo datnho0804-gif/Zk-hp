@@ -44,6 +44,7 @@ export interface AnomalySetupPanelProps {
   onToggleMaskPreview: () => void;
   onStartPickGoodSample: () => void;
   onLearnAllGoodOnCurrent: () => void;
+  onAutoLearnGood: () => void;
   onOpenGoodSamplesModal: () => void;
   onClearGoodSamples: () => void;
   onChangeDefectLabel: (label: string) => void;
@@ -80,6 +81,7 @@ export const AnomalySetupPanel: React.FC<AnomalySetupPanelProps> = ({
   onToggleMaskPreview,
   onStartPickGoodSample,
   onLearnAllGoodOnCurrent,
+  onAutoLearnGood,
   onOpenGoodSamplesModal,
   onClearGoodSamples,
   onChangeDefectLabel,
@@ -95,7 +97,8 @@ export const AnomalySetupPanel: React.FC<AnomalySetupPanelProps> = ({
 
   const step1Done = Boolean(bgModel && bgModel.roi.w >= 8 && bgModel.roi.h >= 8);
   const step2Done = goodSamples.length >= 10;
-  const canRun = step1Done && step2Done && !batchProgress?.running;
+  // Khung Nền không bắt buộc vẽ tay: khi chạy mà chưa có, app tự học nền từ các ảnh đang mở.
+  const canRun = step2Done && !batchProgress?.running;
 
   return (
     <aside
@@ -266,6 +269,18 @@ export const AnomalySetupPanel: React.FC<AnomalySetupPanelProps> = ({
           </p>
 
           <div className="flex flex-col gap-2">
+            <button
+              type="button"
+              onClick={onAutoLearnGood}
+              disabled={Boolean(batchProgress?.running)}
+              className="w-full min-h-[40px] px-3 py-2 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors active:scale-[0.98] bg-[#0056b3] hover:bg-[#004494] text-white disabled:opacity-45"
+            >
+              <Layers className="w-3.5 h-3.5" strokeWidth={1.75} />
+              Học mẫu Tốt từ các ảnh đã gán nhãn
+            </button>
+            <p className="text-[11px] leading-relaxed text-[#556378] dark:text-slate-400">
+              Hạt nào không nằm trong khung lỗi đã gán được coi là hạt Tốt. Nên dùng các ảnh đã soát nhãn đủ.
+            </p>
             <button
               type="button"
               onClick={onStartPickGoodSample}
@@ -446,7 +461,7 @@ export const AnomalySetupPanel: React.FC<AnomalySetupPanelProps> = ({
 
             {!canRun && !batchProgress?.running && (
               <p className="text-[11px] text-[#d97706] dark:text-amber-400">
-                Hoàn thành Bước 1 (Khung Nền ≥ 8×8 px) và Bước 2 (≥ 10 mẫu Tốt) để mở khóa.
+                Cần ít nhất 10 mẫu Tốt ở Bước 2 để mở khóa. Khung Nền chưa có thì app tự học khi chạy.
               </p>
             )}
           </div>
