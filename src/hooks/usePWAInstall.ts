@@ -7,7 +7,7 @@ interface BeforeInstallPromptEvent extends Event {
 
 declare global {
   interface Window {
-    vietlabelDesktop?: {
+    hplabelDesktop?: {
       isElectron: boolean;
       platform: string;
       version: string;
@@ -23,7 +23,7 @@ export function usePWAInstall() {
   const [isInIframe, setIsInIframe] = useState<boolean>(false);
 
   useEffect(() => {
-    const electronFlag = Boolean(window.vietlabelDesktop?.isElectron);
+    const electronFlag = Boolean(window.hplabelDesktop?.isElectron);
     setIsElectron(electronFlag);
 
     const standaloneMatch =

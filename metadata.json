@@ -1,5 +1,5 @@
 {
-  "name": "VietLabel 3.3 — Kiểm thử X-ray Hợp Phát X600",
+  "name": "HPLabel 3.3 — Kiểm thử X-ray Hợp Phát X600",
   "description": "Phần mềm gán nhãn ảnh PascalVOC / YOLO / CreateML / YOLO-OBB, phát hiện mẫu khác thường với Khung Nền 6 kênh và Hỏi AI đám mây cho máy X-ray soi hạt Hợp Phát X600.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]

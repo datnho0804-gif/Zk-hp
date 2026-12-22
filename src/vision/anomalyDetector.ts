@@ -154,7 +154,7 @@ export interface RunAnomalyDetectionParams {
 }
 
 /**
- * Runs VietLabel 3.3 anomaly detection with strict README rules:
+ * Runs HPLabel 3.3 anomaly detection with strict README rules:
  * - Only boxes objects with anomaly score >= threshold using defectLabel
  * - NEVER boxes good samples (skips candidates overlapping a good sample on this image with IoU > 0.5)
  * - Preserves existing boxes (skips candidates overlapping an existing box with IoU > 0.5)

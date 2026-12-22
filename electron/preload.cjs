@@ -2,7 +2,7 @@
 
 const { contextBridge } = require('electron');
 
-contextBridge.exposeInMainWorld('vietlabelDesktop', {
+contextBridge.exposeInMainWorld('hplabelDesktop', {
   isElectron: true,
   platform: process.platform,
   version: '3.3.0',

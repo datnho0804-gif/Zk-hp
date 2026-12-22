@@ -41,7 +41,7 @@ class AppErrorBoundary extends React.Component<{ children: React.ReactNode }, Bo
         <div className="h-screen w-screen flex items-center justify-center bg-[#f5f7fa] dark:bg-[#0b1120] p-6">
           <div className="max-w-md w-full rounded-2xl bg-white dark:bg-slate-900 border border-[#e5e9f0] dark:border-slate-800 p-6 space-y-3 shadow-lg">
             <h1 className="text-sm font-semibold text-[#0f172a] dark:text-slate-100">
-              VietLabel 3.3 gặp sự cố hiển thị
+              HPLabel 3.3 gặp sự cố hiển thị
             </h1>
             <p className="text-xs text-[#556378] dark:text-slate-400 leading-relaxed">
               {this.state.message}

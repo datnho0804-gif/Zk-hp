@@ -92,6 +92,7 @@ import {
 } from './utils/pcFileSystem';
 
 const DEFAULT_CLASSES = ['Tot', 'Loi', 'TapChat', '1_tap_chat'];
+// Giữ khóa cũ để không mất cài đặt giao diện đã lưu từ bản VietLabel.
 const UI_PREFS_KEY = 'vietlabel_33_ui_prefs';
 const EXPORT_FORMATS: ExportFormat[] = ['PascalVOC', 'YOLO', 'YOLO-OBB', 'CreateML'];
 const RGBN_MODES: RgbnMode[] = ['RGB', 'NRG', 'NGB', 'NRB'];
@@ -260,7 +261,7 @@ export default function App() {
 
   // Status bar & utility sheets
   const [statusMessage, setStatusMessage] = useState<string>(
-    'VietLabel 3.3 sẵn sàng · Toàn bộ công cụ Mẫu lạ, Mô phỏng/SVM, Xem lưới, Thống kê & Rà soát C# 3.3 đã hoạt động',
+    'HPLabel 3.3 sẵn sàng · Toàn bộ công cụ Mẫu lạ, Mô phỏng/SVM, Xem lưới, Thống kê & Rà soát C# 3.3 đã hoạt động',
   );
   const [cursorPos, setCursorPos] = useState<{ x: number; y: number } | null>(null);
   const [zoomPercent, setZoomPercent] = useState<number>(100);
@@ -1233,7 +1234,7 @@ export default function App() {
         <div className="flex items-center gap-2 whitespace-nowrap shrink-0">
           <span className="w-2.5 h-2.5 rounded-xs bg-[#0056b3] inline-block" />
           <span className="text-sm font-bold tracking-tight text-[#0f172a] dark:text-white">
-            VietLabel 3.3
+            HPLabel 3.3
           </span>
         </div>
 
@@ -1288,8 +1289,8 @@ export default function App() {
           <button
             type="button"
             onClick={() => setAuditModalOpen(true)}
-            title="Rà soát lỗi VietLabel 3.3"
-            aria-label="Mở báo cáo rà soát VietLabel 3.3"
+            title="Rà soát lỗi HPLabel 3.3"
+            aria-label="Mở báo cáo rà soát HPLabel 3.3"
             className="md:hidden w-8 h-8 sm:w-auto sm:px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-[#0056b3] dark:text-sky-400 flex items-center justify-center gap-1"
           >
             <ShieldAlert className="w-3.5 h-3.5" strokeWidth={1.75} />
@@ -1299,7 +1300,7 @@ export default function App() {
             type="button"
             onClick={() => setPcModalOpen(true)}
             data-testid="open-pc-modal-btn"
-            aria-label="Cài đặt và chạy VietLabel 3.3 trên PC"
+            aria-label="Cài đặt và chạy HPLabel 3.3 trên PC"
             className={`w-8 h-8 sm:w-auto sm:px-2.5 rounded-lg border text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0 active:scale-[0.98] ${
               pwa.isInstalled
                 ? 'border-emerald-200 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/30 text-[#059669] dark:text-emerald-400'
