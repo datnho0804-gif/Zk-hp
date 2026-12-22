@@ -239,7 +239,7 @@ export function generateSyntheticX600Frame(
   };
 }
 
-function renderSeedObject(
+export function renderSeedObject(
   rgba: Uint8ClampedArray,
   width: number,
   height: number,

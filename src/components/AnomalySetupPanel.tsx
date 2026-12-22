@@ -38,6 +38,7 @@ export interface AnomalySetupPanelProps {
   batchProgress: { running: boolean; current: number; total: number; fileName: string } | null;
   onClose: () => void;
   onStartDrawBgRoi: () => void;
+  onAutoLearnBg: () => void;
   onClearBgRoi: () => void;
   onChangeBgMargin: (margin: number) => void;
   onToggleMaskPreview: () => void;
@@ -73,6 +74,7 @@ export const AnomalySetupPanel: React.FC<AnomalySetupPanelProps> = ({
   batchProgress,
   onClose,
   onStartDrawBgRoi,
+  onAutoLearnBg,
   onClearBgRoi,
   onChangeBgMargin,
   onToggleMaskPreview,
@@ -142,7 +144,11 @@ export const AnomalySetupPanel: React.FC<AnomalySetupPanelProps> = ({
                   : 'text-[#d97706] dark:text-amber-400'
               }`}
             >
-              {step1Done && bgModel ? `Đạt (${bgModel.roi.w}×${bgModel.roi.h})` : 'Chưa vẽ'}
+              {step1Done && bgModel
+                ? bgModel.ignoreXRanges
+                  ? `Tự học (${bgModel.autoLearnedFrames ?? 0} ảnh)`
+                  : `Đạt (${bgModel.roi.w}×${bgModel.roi.h})`
+                : 'Chưa vẽ'}
             </span>
           </div>
 
@@ -158,6 +164,14 @@ export const AnomalySetupPanel: React.FC<AnomalySetupPanelProps> = ({
             >
               <Square className="w-3.5 h-3.5" strokeWidth={1.75} />
               {toolMode === 'drawBgRoi' ? 'Đang vẽ Khung Nền...' : 'Vẽ khung Nền trên ảnh'}
+            </button>
+            <button
+              type="button"
+              onClick={onAutoLearnBg}
+              title="Học nền băng tải từ tối đa 24 ảnh đang mở, tự bỏ qua thành băng tải"
+              className="min-h-[40px] px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium transition-colors whitespace-nowrap"
+            >
+              Tự học
             </button>
             {bgModel && (
               <button
@@ -323,7 +337,7 @@ export const AnomalySetupPanel: React.FC<AnomalySetupPanelProps> = ({
                 value={defectLabel}
                 onChange={(e) => onChangeDefectLabel(e.target.value)}
                 className="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono text-[#0f172a] dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#0072CE]/30"
-                placeholder="1_tap_chat"
+                placeholder="phế"
               />
               <datalist id="hplabel-classes-datalist">
                 {classes.map((c) => (
@@ -349,7 +363,7 @@ export const AnomalySetupPanel: React.FC<AnomalySetupPanelProps> = ({
                   onChange={(e) => onToggleIgnoreEdge(e.target.checked)}
                   className="rounded border-slate-300 accent-[#0056b3]"
                 />
-                Bỏ qua vật chạm mép ảnh (dải viền máy)
+                Bỏ qua vật chạm mép trái/phải và thành băng tải (vẫn đánh dấu hạt chạm mép trên/dưới)
               </label>
             </div>
 

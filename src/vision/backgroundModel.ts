@@ -142,6 +142,7 @@ export function computeForegroundMask(
       mask[i] = isBg ? 0 : 1;
     }
 
+    applyIgnoreXRanges(mask, width, height, bgModel.ignoreXRanges);
     return { mask, bgGrayMean: bgModel.bgGrayMean };
   }
 
@@ -176,6 +177,211 @@ export function computeForegroundMask(
 
   const bgGrayMean = 0.299 * mr + 0.587 * mg + 0.114 * mb;
   return { mask, bgGrayMean };
+}
+
+/** Xóa tiền cảnh trong các dải cột thành băng tải để chúng không bao giờ thành khung. */
+export function applyIgnoreXRanges(
+  mask: Uint8Array,
+  width: number,
+  height: number,
+  ranges: [number, number][] | undefined,
+): void {
+  if (!ranges || ranges.length === 0) return;
+  for (const [a, b] of ranges) {
+    const x0 = Math.max(0, Math.min(width - 1, Math.round(a)));
+    const x1 = Math.max(0, Math.min(width - 1, Math.round(b)));
+    if (x1 < x0) continue;
+    for (let y = 0; y < height; y++) {
+      mask.fill(0, y * width + x0, y * width + x1 + 1);
+    }
+  }
+}
+
+export interface AutoBackgroundSource {
+  rgba: Uint8ClampedArray;
+  width: number;
+  height: number;
+}
+
+export interface AutoBackgroundOptions {
+  margin?: number;
+  /** Số ảnh tối đa dùng để học (mặc định 24, lấy đều trong danh sách). */
+  maxFrames?: number;
+  /** Cạnh ô lưới vuông dùng để chọn vùng băng tải trống (px). */
+  blockSize?: number;
+}
+
+function median(values: number[]): number {
+  if (values.length === 0) return 0;
+  const s = [...values].sort((a, b) => a - b);
+  return s[Math.floor((s.length - 1) / 2)];
+}
+
+/**
+ * Tìm các dải cột thành băng tải: cột tối hơn hẳn mặt băng ở mọi ảnh và nối liền tới mép trái
+ * hoặc mép phải ảnh. Trả về [x0, x1] (tính cả hai đầu).
+ */
+export function detectSideRails(sources: AutoBackgroundSource[]): [number, number][] {
+  if (sources.length === 0) return [];
+  const width = sources[0].width;
+  const colMedians: number[][] = Array.from({ length: width }, () => []);
+  for (const src of sources) {
+    if (src.width !== width) continue;
+    const stepY = Math.max(1, Math.floor(src.height / 96));
+    for (let x = 0; x < width; x++) {
+      const vals: number[] = [];
+      for (let y = 0; y < src.height; y += stepY) {
+        const idx = (y * width + x) * 4;
+        vals.push(0.299 * src.rgba[idx] + 0.587 * src.rgba[idx + 1] + 0.114 * src.rgba[idx + 2]);
+      }
+      colMedians[x].push(median(vals));
+    }
+  }
+  const perCol = colMedians.map((v) => median(v));
+  const beltGray = median(perCol);
+  // Thành băng tải tối hơn mặt băng rõ rệt (>= 30% và >= 35 mức xám) ở trung vị nhiều ảnh.
+  const railThreshold = Math.min(beltGray - 35, beltGray * 0.7);
+  const isRail = (x: number) => perCol[x] < railThreshold;
+  const maxRailWidth = Math.floor(width * 0.25);
+  const ranges: [number, number][] = [];
+
+  let l = 0;
+  while (l < width && isRail(l)) l++;
+  if (l > 0 && l <= maxRailWidth) ranges.push([0, Math.min(width - 1, l + 1)]);
+
+  let r = width - 1;
+  while (r >= 0 && isRail(r)) r--;
+  if (r < width - 1 && width - 1 - r <= maxRailWidth) ranges.push([Math.max(0, r - 1), width - 1]);
+
+  return ranges;
+}
+
+/**
+ * Học Khung Nền 6 kênh tự động từ nhiều ảnh (mặc định 24), không cần kéo khung trên băng trống:
+ * 1. Tìm thành băng tải hai bên (dải cột tối nối mép ảnh) và bỏ qua chúng.
+ * 2. Chia mỗi ảnh thành ô vuông; giữ các ô sáng và đều nhất (băng tải trống, gồm cả chấm lỗ).
+ * 3. Học phân vị 0,5 %–99,5 % trên 6 kênh từ các ô đó, giống Khung Nền vẽ tay.
+ */
+export function autoLearnBackgroundModel(
+  allSources: AutoBackgroundSource[],
+  options: AutoBackgroundOptions = {},
+): BackgroundRoiModel {
+  const usable = allSources.filter((s) => s.rgba && s.width > 0 && s.height > 0);
+  if (usable.length === 0) {
+    throw new Error('Chưa có ảnh nào để học nền băng tải tự động.');
+  }
+  const width = usable[0].width;
+  const sameSize = usable.filter((s) => s.width === width);
+  const maxFrames = Math.max(1, options.maxFrames ?? 24);
+  const picked: AutoBackgroundSource[] = [];
+  if (sameSize.length <= maxFrames) {
+    picked.push(...sameSize);
+  } else {
+    for (let i = 0; i < maxFrames; i++) {
+      picked.push(sameSize[Math.floor((i * sameSize.length) / maxFrames)]);
+    }
+  }
+
+  const rails = detectSideRails(picked);
+  const inRail = (x: number) => rails.some(([a, b]) => x >= a - 2 && x <= b + 2);
+  const block = Math.max(12, Math.round(options.blockSize ?? 32));
+
+  interface BlockStat {
+    src: AutoBackgroundSource;
+    x0: number;
+    y0: number;
+    mean: number;
+    std: number;
+  }
+  const blocks: BlockStat[] = [];
+  for (const src of picked) {
+    for (let y0 = 0; y0 + block <= src.height; y0 += block) {
+      for (let x0 = 0; x0 + block <= src.width; x0 += block) {
+        if (inRail(x0) || inRail(x0 + block - 1)) continue;
+        let sum = 0;
+        let sum2 = 0;
+        let n = 0;
+        for (let y = y0; y < y0 + block; y += 2) {
+          for (let x = x0; x < x0 + block; x += 2) {
+            const idx = (y * src.width + x) * 4;
+            const g = 0.299 * src.rgba[idx] + 0.587 * src.rgba[idx + 1] + 0.114 * src.rgba[idx + 2];
+            sum += g;
+            sum2 += g * g;
+            n++;
+          }
+        }
+        const mean = sum / n;
+        blocks.push({ src, x0, y0, mean, std: Math.sqrt(Math.max(0, sum2 / n - mean * mean)) });
+      }
+    }
+  }
+  if (blocks.length === 0) {
+    throw new Error('Ảnh quá nhỏ để học nền tự động. Hãy vẽ Khung Nền bằng tay.');
+  }
+
+  // Ô băng trống: sáng (độ xám gần mức phổ biến nhất của các ô sáng) và ít biến động.
+  const means = blocks.map((b) => b.mean).sort((a, b) => a - b);
+  const brightRef = means[Math.floor(means.length * 0.75)];
+  const stds = blocks.map((b) => b.std).sort((a, b) => a - b);
+  const stdRef = stds[Math.floor(stds.length * 0.5)];
+  let chosen = blocks.filter(
+    (b) => Math.abs(b.mean - brightRef) <= Math.max(6, brightRef * 0.06) && b.std <= stdRef * 1.25 + 1,
+  );
+  if (chosen.length < 4) {
+    chosen = [...blocks].sort((a, b) => b.mean - a.mean).slice(0, Math.max(4, Math.ceil(blocks.length * 0.3)));
+  }
+
+  // Giới hạn số điểm ảnh để học nhanh (~400k điểm).
+  const totalPx = chosen.length * block * block;
+  const stride = Math.max(1, Math.round(Math.sqrt(totalPx / 400000)));
+  const cap = Math.ceil(totalPx / (stride * stride)) + chosen.length * block * 2;
+  const rArr = new Int16Array(cap);
+  const gArr = new Int16Array(cap);
+  const bArr = new Int16Array(cap);
+  const brArr = new Int16Array(cap);
+  const bgArr = new Int16Array(cap);
+  const grArr = new Int16Array(cap);
+  let graySum = 0;
+  let k = 0;
+  for (const b of chosen) {
+    for (let y = b.y0; y < b.y0 + block; y += stride) {
+      for (let x = b.x0; x < b.x0 + block; x += stride) {
+        if (k >= cap) break;
+        const idx = (y * b.src.width + x) * 4;
+        const r = b.src.rgba[idx];
+        const g = b.src.rgba[idx + 1];
+        const bl = b.src.rgba[idx + 2];
+        rArr[k] = r;
+        gArr[k] = g;
+        bArr[k] = bl;
+        brArr[k] = bl - r;
+        bgArr[k] = bl - g;
+        grArr[k] = g - r;
+        graySum += 0.299 * r + 0.587 * g + 0.114 * bl;
+        k++;
+      }
+    }
+  }
+
+  const margin = Math.max(4, Math.min(50, Math.round(options.margin ?? 14)));
+  const first = chosen[0];
+  return {
+    roi: { x: first.x0, y: first.y0, w: block, h: block },
+    margin,
+    channels: {
+      r: learnChannel(rArr.subarray(0, k)),
+      g: learnChannel(gArr.subarray(0, k)),
+      b: learnChannel(bArr.subarray(0, k)),
+      br: learnChannel(brArr.subarray(0, k)),
+      bg: learnChannel(bgArr.subarray(0, k)),
+      gr: learnChannel(grArr.subarray(0, k)),
+    },
+    bgGrayMean: graySum / Math.max(1, k),
+    bgPixelCount: k,
+    sourceImageId: 'auto',
+    ignoreXRanges: rails,
+    autoLearnedFrames: picked.length,
+  };
 }
 
 export function serializeBackgroundRoiIni(model: BackgroundRoiModel): string {

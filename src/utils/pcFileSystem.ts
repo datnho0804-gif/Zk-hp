@@ -13,6 +13,7 @@ export interface PcDirectoryHandleLike {
   name: string;
   entries(): AsyncIterableIterator<[string, FileSystemHandle]>;
   getFileHandle(name: string, options?: { create?: boolean }): Promise<FileSystemFileHandle>;
+  getDirectoryHandle?(name: string, options?: { create?: boolean }): Promise<PcDirectoryHandleLike>;
 }
 
 export interface PcFolderLoadResult {
@@ -245,6 +246,10 @@ export async function loadFilesFromFolderInput(
   const textFiles = new Map<string, File>();
 
   for (const file of files) {
+    // Chỉ đọc tệp ở cấp đầu của thư mục (giống khi mở bằng showDirectoryPicker), để không lẫn
+    // ảnh/nhãn trong thư mục con như `_sao_luu_nhan`.
+    const rel = (file as File & { webkitRelativePath?: string }).webkitRelativePath ?? '';
+    if (rel.split('/').length > 2) continue;
     const lower = file.name.toLowerCase();
     if (IMAGE_EXT_RE.test(lower)) {
       imageFiles.push(file);
@@ -295,4 +300,30 @@ export async function saveSimulationIniToPcDirectory(
   const writable = await fileHandle.createWritable();
   await writable.write(serializeBackgroundRoiIni(bgModel) + '\n');
   await writable.close();
+}
+
+/**
+ * Sao lưu nhãn hiện tại của các ảnh vào thư mục con `_sao_luu_nhan/<thời điểm>` trong thư mục PC
+ * trước một thao tác hàng loạt (tách khung, dọn khung). Trả về đường dẫn tương đối của bản sao lưu.
+ */
+export async function backupAnnotationsToPcDirectory(
+  dirHandle: PcDirectoryHandleLike,
+  frames: ImageFrame[],
+  format: ExportFormat,
+  classes: string[],
+): Promise<string> {
+  if (!dirHandle.getDirectoryHandle) {
+    throw new Error('Thư mục này không cho phép tạo thư mục con để sao lưu.');
+  }
+  const d = new Date();
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+  const root = await dirHandle.getDirectoryHandle('_sao_luu_nhan', { create: true });
+  if (!root.getDirectoryHandle) throw new Error('Không tạo được thư mục sao lưu.');
+  const target = await root.getDirectoryHandle(stamp, { create: true });
+  for (const f of frames) {
+    if (f.boxes.length === 0) continue;
+    await saveAnnotationToPcDirectory(target, f, format, classes);
+  }
+  return `_sao_luu_nhan/${stamp}`;
 }

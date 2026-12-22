@@ -49,7 +49,7 @@ export const SimulationModal: React.FC<SimulationModalProps> = ({
   onClose,
 }) => {
   const [tab, setTab] = useState<SimTab>('colorShape');
-  const [targetLabel, setTargetLabel] = useState(defectLabel || 'Loi');
+  const [targetLabel, setTargetLabel] = useState(defectLabel || 'phế');
   const [eyedropperActive, setEyedropperActive] = useState(false);
 
   // SVM Brush state
@@ -71,7 +71,7 @@ export const SimulationModal: React.FC<SimulationModalProps> = ({
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
   useEffect(() => {
-    setTargetLabel(defectLabel || 'Loi');
+    setTargetLabel(defectLabel || 'phế');
   }, [defectLabel]);
 
   // Reset preview when switching frame
@@ -228,7 +228,7 @@ export const SimulationModal: React.FC<SimulationModalProps> = ({
       frame.height,
       bgModel,
       params,
-      targetLabel.trim() || 'Loi',
+      targetLabel.trim() || 'phế',
     );
     setPreviewOverlay(out.overlayRgba);
     setDetectedBoxes(out.badBoxes);
@@ -250,7 +250,7 @@ export const SimulationModal: React.FC<SimulationModalProps> = ({
         badPoints,
         svmSensitivity,
         svmMinSpot,
-        targetLabel.trim() || 'Loi',
+        targetLabel.trim() || 'phế',
       );
       setPreviewOverlay(out.overlayRgba);
       setDetectedBoxes(out.badBoxes);

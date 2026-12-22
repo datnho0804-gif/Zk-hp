@@ -41,6 +41,10 @@ export interface CanvasViewportProps {
   onAddFeaturePoint: (boxId: string, x: number, y: number) => void;
   onFinishBgRoi: (rect: Rect) => void;
   onPickGoodSample: (rect: Rect) => void;
+  /** Gọi một lần khi bắt đầu kéo/đổi cỡ/xoay khung, để ghi lại trạng thái cho Ctrl+Z. */
+  onBeginBoxEdit?: () => void;
+  /** Công cụ xóa nhanh (G): nhấp hoặc kéo vùng để xóa khung. */
+  onEraseRegion?: (rect: Rect) => void;
   onCursorMove: (pt: { x: number; y: number } | null) => void;
   onZoomChange: (zoomPercent: number) => void;
 }
@@ -121,6 +125,8 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
   onAddFeaturePoint,
   onFinishBgRoi,
   onPickGoodSample,
+  onBeginBoxEdit,
+  onEraseRegion,
   onCursorMove,
   onZoomChange,
 }) => {
@@ -614,7 +620,9 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
       const rh = draftRect.h * zoom;
       ctx.save();
       const draftColor =
-        toolMode === 'drawBgRoi'
+        toolMode === 'erase'
+          ? '#EF4444'
+          : toolMode === 'drawBgRoi'
           ? '#FACC15'
           : toolMode === 'pickGoodSample'
             ? '#10B981'
@@ -908,8 +916,11 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
 
     const dxScreen = e.clientX - drag.startClientX;
     const dyScreen = e.clientY - drag.startClientY;
-    if (Math.abs(dxScreen) > 2 || Math.abs(dyScreen) > 2) {
+    if (!drag.moved && (Math.abs(dxScreen) > 2 || Math.abs(dyScreen) > 2)) {
       drag.moved = true;
+      if (drag.kind === 'moveBox' || drag.kind === 'resizeBox' || drag.kind === 'rotateBox') {
+        onBeginBoxEdit?.();
+      }
     }
 
     if (drag.kind === 'pan') {
@@ -926,11 +937,11 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
       const dxImg = pt.x - drag.startImgX;
       const dyImg = pt.y - drag.startImgY;
       onUpdateBox(moveBoxClamped(drag.origBox, dxImg, dyImg, frame.width, frame.height));
-    } else if (drag.kind === 'resizeBox' && drag.origBox && drag.cornerIdx >= 0) {
+    } else if (drag.kind === 'resizeBox' && drag.origBox && drag.cornerIdx >= 0 && drag.moved) {
       onUpdateBox(
         resizeBoxCorner(drag.origBox, drag.cornerIdx, pt.x, pt.y, frame.width, frame.height),
       );
-    } else if (drag.kind === 'rotateBox' && drag.origBox) {
+    } else if (drag.kind === 'rotateBox' && drag.origBox && drag.moved) {
       const angleRad = Math.atan2(pt.y - drag.boxCenterY, pt.x - drag.boxCenterX) + Math.PI / 2;
       const angleDeg = (angleRad * 180) / Math.PI;
       onUpdateBox(rotateBox(drag.origBox, angleDeg));
@@ -979,7 +990,9 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
         h: Math.round(currentDraft.h),
       };
 
-      if (toolMode === 'drawBgRoi') {
+      if (toolMode === 'erase') {
+        onEraseRegion?.(finalized);
+      } else if (toolMode === 'drawBgRoi') {
         onFinishBgRoi(finalized);
       } else if (toolMode === 'pickGoodSample') {
         onPickGoodSample(finalized);
@@ -1024,7 +1037,9 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
         ? 'Nhấp hoặc kéo khung vào từng hạt Tốt để học (#1..#N, không xuất nhãn)'
         : toolMode === 'markXY'
           ? 'Nhấp vào bên trong một khung nhãn để chấm điểm đặc trưng XY (P1..P5)'
-          : null;
+          : toolMode === 'erase'
+            ? 'Xóa nhanh (G): nhấp vào khung để xóa, hoặc kéo vùng để xóa mọi khung chạm vào · Esc để thoát'
+            : null;
 
   return (
     <div

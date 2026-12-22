@@ -1,0 +1,89 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { generateSyntheticX600Frame, renderSeedObject } from './x600Generator';
+import { autoLearnBackgroundModel, detectSideRails, learnBackgroundModel } from './backgroundModel';
+import { segmentImage } from './segmentation';
+import {
+  autoMarkFrame,
+  findBoxesHitByRegion,
+  findEmptyBoxIds,
+  splitMultiSeedBoxes,
+} from './autoMark';
+import { parseBackgroundRoiIni, serializeBackgroundRoiIni } from './importAnnotations';
+import type { AnnotationBox } from './types';
+
+const rand = () => 0.5;
+
+function withEdgeSeeds() {
+  const f = generateSyntheticX600Frame('frame1');
+  // Hạt bị cắt ở mép trên và mép dưới (băng tải chạy dọc).
+  renderSeedObject(f.rgba, f.width, f.height, { kind: 'good', label: 'Tot', cx: 1240, cy: 6, rx: 25, ry: 14.5, angleRad: 0.2 }, rand);
+  renderSeedObject(f.rgba, f.width, f.height, { kind: 'good', label: 'Tot', cx: 800, cy: f.height - 5, rx: 25, ry: 14.5, angleRad: -0.3 }, rand);
+  return f;
+}
+
+test('Học nền tự động: tìm thành băng tải phải và tách hạt như Khung Nền vẽ tay', () => {
+  const frames = ['frame1', 'frame2', 'goodBatch'].map((p) =>
+    generateSyntheticX600Frame(p as 'frame1' | 'frame2' | 'goodBatch'),
+  );
+  const rails = detectSideRails(frames);
+  assert.equal(rails.length, 1, `Expected 1 rail, got ${JSON.stringify(rails)}`);
+  assert.ok(rails[0][0] >= 1955 && rails[0][0] <= 1966, `Rail start ${rails[0][0]}`);
+  assert.equal(rails[0][1], 2047);
+
+  const auto = autoLearnBackgroundModel(frames);
+  assert.equal(auto.autoLearnedFrames, 3);
+  const f1 = frames[0];
+  const seg = segmentImage(f1.rgba, f1.width, f1.height, auto, { ignoreEdge: true });
+  assert.ok(seg.beltForegroundPercent < 0.1, `Belt noise ${seg.beltForegroundPercent}%`);
+  // 21 tốt + 2 dính nhau (tách 2) + 6 lỗi = 29; hạt chạm thành băng tải bị bỏ.
+  assert.equal(seg.candidates.length, 29, `got ${seg.candidates.length}`);
+  assert.ok(seg.rejected.some((r) => r.rejectedReason === 'edge'));
+
+  const round = parseBackgroundRoiIni(serializeBackgroundRoiIni(auto));
+  assert.deepEqual(round?.ignoreXRanges, auto.ignoreXRanges);
+});
+
+test('Hạt chạm mép trên/dưới được đánh dấu; chế độ cũ "all" vẫn bỏ', () => {
+  const f = withEdgeSeeds();
+  const manual = learnBackgroundModel(f.rgba, f.width, f.height, { x: 24, y: 40, w: 160, h: 280 }, 14);
+  const sides = segmentImage(f.rgba, f.width, f.height, manual, { ignoreEdge: true });
+  const all = segmentImage(f.rgba, f.width, f.height, manual, { ignoreEdge: true, edgeMode: 'all' });
+  assert.equal(sides.candidates.length, 31, `sides got ${sides.candidates.length}`);
+  assert.equal(all.candidates.length, 29, `all got ${all.candidates.length}`);
+
+  const res = autoMarkFrame(f, manual, [], 'Tot', true);
+  assert.equal(res.newBoxes.length, 31);
+  assert.equal(res.topBottomMarked, 2);
+  assert.ok(res.newBoxes.every((b) => b.obb && b.source === 'auto'));
+
+  // Chạy lại không tạo trùng.
+  const again = autoMarkFrame(f, manual, res.newBoxes, 'Tot', true);
+  assert.equal(again.newBoxes.length, 0);
+  assert.equal(again.skippedExisting, 31);
+});
+
+test('Tách khung ôm nhiều hạt, xóa khung trống và xóa nhanh theo vùng', () => {
+  const f = generateSyntheticX600Frame('frame1');
+  const bg = learnBackgroundModel(f.rgba, f.width, f.height, { x: 24, y: 40, w: 160, h: 280 }, 14);
+  const big: AnnotationBox = {
+    id: 'big',
+    label: 'phế',
+    rect: { x: 260, y: 60, w: 340, h: 60 }, // ôm 3 hạt hàng trên (x ≈ 280, 430, 575)
+    source: 'manual',
+  };
+  const single: AnnotationBox = { id: 'one', label: 'Tot', rect: { x: 700, y: 60, w: 55, h: 55 }, source: 'manual' };
+  const empty: AnnotationBox = { id: 'empty', label: 'Tot', rect: { x: 40, y: 60, w: 60, h: 60 }, source: 'manual' };
+
+  const split = splitMultiSeedBoxes(f, bg, [big, single, empty]);
+  assert.equal(split.splitBoxes, 1);
+  assert.equal(split.createdBoxes, 3);
+  assert.equal(split.boxes.length, 5);
+  assert.ok(split.boxes.filter((b) => b.source === 'split').every((b) => b.label === 'phế'));
+
+  assert.deepEqual(findEmptyBoxIds(f, bg, [big, single, empty]), ['empty']);
+
+  assert.deepEqual(findBoxesHitByRegion([big, single, empty], { x: 720, y: 80, w: 0, h: 0 }), ['one']);
+  assert.deepEqual(findBoxesHitByRegion([big, single, empty], { x: 0, y: 0, w: 300, h: 100 }).sort(), ['big', 'empty']);
+  assert.deepEqual(findBoxesHitByRegion([big, single, empty], { x: 1900, y: 300, w: 1, h: 1 }), []);
+});
