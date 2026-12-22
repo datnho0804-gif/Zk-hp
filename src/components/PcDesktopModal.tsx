@@ -167,22 +167,37 @@ export const PcDesktopModal: React.FC<PcDesktopModalProps> = ({
     const buildBat = [
       '@echo off',
       'chcp 65001 >nul',
+      'cd /d "%~dp0"',
+      'if not exist package.json (',
+      '  echo [LOI] Hay dat Build-HPLabel-EXE.bat va package-pc.json vao thu muc goc ma nguon HPLabel.',
+      '  goto :fail',
+      ')',
+      'if not exist package-pc.json (',
+      '  echo [LOI] Thieu package-pc.json. Tai tep nay tu muc "Dong goi .exe Windows" roi chay lai.',
+      '  goto :fail',
+      ')',
       'echo ======================================================',
       'echo  DONG GOI HPLABEL 3.3 THANH UNG DUNG WINDOWS (.EXE)',
       'echo ======================================================',
       'echo.',
-      'echo [1/3] Cai dat thu vien & build giao dien san pham...',
-      'call npm install',
-      'call npm run build',
+      'echo [1/3] Cai dat thu vien ^& build giao dien san pham...',
+      'call npm install || goto :fail',
+      'call npm run build || goto :fail',
       'echo.',
-      'echo [2/3] Cai dat Electron & Electron-Builder...',
-      'call npm install --save-dev electron electron-builder',
+      'echo [2/3] Cai dat Electron ^& Electron-Builder...',
+      'call npm install --save-dev electron electron-builder || goto :fail',
       'echo.',
       'echo [3/3] Xuat tep HPLabel-3.3-Portable.exe trong thu muc release\\...',
-      'call npx electron-builder --config package-pc.json --win portable',
+      'call npx electron-builder --config package-pc.json --win portable || goto :fail',
       'echo.',
       'echo Hoan tat! Kiem tra thu muc release\\ de chay tep .exe doc lap.',
       'pause',
+      'exit /b 0',
+      ':fail',
+      'echo.',
+      'echo [LOI] Dong goi that bai. Xem thong bao loi ben tren.',
+      'pause',
+      'exit /b 1',
     ].join('\r\n');
     downloadTextFile('Build-HPLabel-EXE.bat', buildBat);
   };
@@ -191,13 +206,19 @@ export const PcDesktopModal: React.FC<PcDesktopModalProps> = ({
     const pkgConfig = {
       appId: 'vn.hopphat.hplabel33',
       productName: 'HPLabel 3.3',
+      copyright: 'Copyright © 2026 Hợp Phát',
       directories: {
         output: 'release',
       },
       extraMetadata: {
         main: 'electron/main.cjs',
+        version: '3.3.0',
+        description: 'HPLabel 3.3 - Phần mềm gán nhãn ảnh X-ray Hợp Phát X600',
+        author: 'Hợp Phát',
       },
-      files: ['dist/**/*', 'electron/**/*', 'package.json'],
+      // Giao diện đã được Vite đóng gói sẵn trong dist/, main.cjs chỉ dùng module có sẵn
+      // của Node/Electron, nên không cần đưa node_modules vào app.asar (giảm ~80 MB).
+      files: ['dist/**/*', 'electron/**/*', 'package.json', '!node_modules/**/*'],
       win: {
         target: [
           {
