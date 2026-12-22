@@ -7,6 +7,7 @@ import {
   ChevronUp,
   Copy,
   Crosshair,
+  Eraser,
   Download,
   Eye,
   EyeOff,
@@ -18,9 +19,11 @@ import {
   Keyboard,
   Laptop,
   Layers,
+  ListChecks,
   MessageSquare,
   Moon,
   MousePointer2,
+  Redo2,
   RotateCw,
   Save,
   ScanSearch,
@@ -28,11 +31,13 @@ import {
   ShieldAlert,
   SlidersHorizontal,
   Sparkles,
+  Split,
   Square,
   Sun,
   SunMedium,
   Tag,
   Trash2,
+  Undo2,
   Wand2,
 } from 'lucide-react';
 import {
@@ -50,7 +55,13 @@ import {
   type ToolMode,
 } from './vision/types';
 import { generateSyntheticX600Frame } from './vision/x600Generator';
-import { learnBackgroundModel } from './vision/backgroundModel';
+import { autoLearnBackgroundModel, learnBackgroundModel } from './vision/backgroundModel';
+import {
+  autoMarkFrame,
+  findBoxesHitByRegion,
+  findEmptyBoxIds,
+  splitMultiSeedBoxes,
+} from './vision/autoMark';
 import {
   buildMaskPreviewRgba,
   computeIoU,
@@ -84,6 +95,7 @@ import {
   isDirectoryPickerSupported,
   isRunningInsideIframe,
   loadFilesFromFolderInput,
+  backupAnnotationsToPcDirectory,
   openLocalPcDirectory,
   saveAnnotationToPcDirectory,
   saveSimulationIniToPcDirectory,
@@ -91,7 +103,23 @@ import {
   type PcFolderLoadResult,
 } from './utils/pcFileSystem';
 
-const DEFAULT_CLASSES = ['Tot', 'Loi', 'TapChat', '1_tap_chat'];
+// Hai lớp nhãn như bản Windows: hạt tốt và hạt phế.
+const DEFAULT_CLASSES = ['Tot', 'phế'];
+const GOOD_LABEL = 'Tot';
+const REJECT_LABEL = 'phế';
+const UNDO_LIMIT = 100;
+
+type BoxSnapshot = Map<string, { boxes: AnnotationBox[]; dirty: boolean }>;
+interface UndoEntry {
+  label: string;
+  snapshot: BoxSnapshot;
+}
+
+function snapshotBoxes(frames: ImageFrame[]): BoxSnapshot {
+  const snap: BoxSnapshot = new Map();
+  for (const f of frames) snap.set(f.id, { boxes: f.boxes, dirty: f.dirty });
+  return snap;
+}
 // Giữ khóa cũ để không mất cài đặt giao diện đã lưu từ bản VietLabel.
 const UI_PREFS_KEY = 'vietlabel_33_ui_prefs';
 const EXPORT_FORMATS: ExportFormat[] = ['PascalVOC', 'YOLO', 'YOLO-OBB', 'CreateML'];
@@ -196,7 +224,7 @@ export default function App() {
 
   const [toolMode, setToolMode] = useState<ToolMode>('select');
   const [selectedBoxId, setSelectedBoxId] = useState<string | null>(null);
-  const [defaultLabel, setDefaultLabel] = useState<string>('1_tap_chat');
+  const [defaultLabel, setDefaultLabel] = useState<string>(REJECT_LABEL);
   const [useDefaultLabel, setUseDefaultLabel] = useState<boolean>(true);
   const [maxXyPoints, setMaxXyPoints] = useState<number>(3);
   const [exportFormat, setExportFormat] = useState<ExportFormat>('PascalVOC');
@@ -216,7 +244,7 @@ export default function App() {
   const [bgMargin, setBgMargin] = useState<number>(14);
   const [showMaskPreview, setShowMaskPreview] = useState<boolean>(false);
   const [goodSamples, setGoodSamples] = useState<GoodSample[]>([]);
-  const [defectLabel, setDefectLabel] = useState<string>('1_tap_chat');
+  const [defectLabel, setDefectLabel] = useState<string>(REJECT_LABEL);
   const [useObb, setUseObb] = useState<boolean>(true);
   const [ignoreEdge, setIgnoreEdge] = useState<boolean>(true);
   const [thresholdMode, setThresholdMode] = useState<'auto' | 'manual'>('auto');
@@ -335,11 +363,95 @@ export default function App() {
     return buildMaskPreviewRgba(activeSegmentation, activeFrame.width, activeFrame.height);
   }, [showMaskPreview, activeSegmentation, activeFrame]);
 
-  const updateFrame = useCallback(
-    (frameId: string, updater: (prev: ImageFrame) => ImageFrame) => {
-      setFrames((prev) => prev.map((f) => (f.id === frameId ? updater(f) : f)));
+  // Hoàn tác / làm lại (Ctrl+Z / Ctrl+Y) cho mọi thay đổi khung nhãn.
+  const framesRef = useRef(frames);
+  framesRef.current = frames;
+  const undoStackRef = useRef<UndoEntry[]>([]);
+  const redoStackRef = useRef<UndoEntry[]>([]);
+  const [historyInfo, setHistoryInfo] = useState<{ undo: string | null; redo: string | null }>({
+    undo: null,
+    redo: null,
+  });
+
+  const refreshHistoryInfo = useCallback(() => {
+    const u = undoStackRef.current;
+    const r = redoStackRef.current;
+    setHistoryInfo({
+      undo: u.length ? u[u.length - 1].label : null,
+      redo: r.length ? r[r.length - 1].label : null,
+    });
+  }, []);
+
+  /** Ghi lại trạng thái khung hiện tại trước một thao tác sửa nhãn. */
+  const pushUndo = useCallback(
+    (label: string) => {
+      undoStackRef.current.push({ label, snapshot: snapshotBoxes(framesRef.current) });
+      if (undoStackRef.current.length > UNDO_LIMIT) undoStackRef.current.shift();
+      redoStackRef.current = [];
+      refreshHistoryInfo();
     },
-    [],
+    [refreshHistoryInfo],
+  );
+
+  const clearHistory = useCallback(() => {
+    undoStackRef.current = [];
+    redoStackRef.current = [];
+    refreshHistoryInfo();
+  }, [refreshHistoryInfo]);
+
+  const restoreSnapshot = useCallback((snap: BoxSnapshot) => {
+    const next = framesRef.current.map((f) => {
+      const s = snap.get(f.id);
+      if (!s || s.boxes === f.boxes) return f;
+      return { ...f, boxes: s.boxes, dirty: true };
+    });
+    framesRef.current = next;
+    setFrames(next);
+    setSelectedBoxId(null);
+  }, []);
+
+  const handleUndo = useCallback(() => {
+    const entry = undoStackRef.current.pop();
+    if (!entry) {
+      setStatusMessage('Không còn thao tác nào để hoàn tác.');
+      return;
+    }
+    redoStackRef.current.push({ label: entry.label, snapshot: snapshotBoxes(framesRef.current) });
+    restoreSnapshot(entry.snapshot);
+    refreshHistoryInfo();
+    setStatusMessage(`Đã hoàn tác: ${entry.label} (Ctrl+Y để làm lại).`);
+  }, [restoreSnapshot, refreshHistoryInfo]);
+
+  const handleRedo = useCallback(() => {
+    const entry = redoStackRef.current.pop();
+    if (!entry) {
+      setStatusMessage('Không còn thao tác nào để làm lại.');
+      return;
+    }
+    undoStackRef.current.push({ label: entry.label, snapshot: snapshotBoxes(framesRef.current) });
+    restoreSnapshot(entry.snapshot);
+    refreshHistoryInfo();
+    setStatusMessage(`Đã làm lại: ${entry.label}.`);
+  }, [restoreSnapshot, refreshHistoryInfo]);
+
+  /**
+   * Cập nhật một ảnh. Mặc định ghi lại để hoàn tác được; truyền undoLabel = null
+   * khi không đổi khung (ví dụ chỉ đánh dấu đã lưu) hoặc đã ghi từ trước (kéo khung, chạy lô).
+   */
+  const updateFrame = useCallback(
+    (
+      frameId: string,
+      updater: (prev: ImageFrame) => ImageFrame,
+      undoLabel: string | null = 'Sửa khung',
+    ) => {
+      if (undoLabel) pushUndo(undoLabel);
+      setFrames((prev) => {
+        const next = prev.map((f) => (f.id === frameId ? updater(f) : f));
+        framesRef.current = next;
+        return next;
+      });
+    },
+    [pushUndo],
   );
 
   // FIXES C# P1-3: Prev/Next strictly navigates within filteredFrames!
@@ -403,6 +515,7 @@ export default function App() {
 
     if (loaded.length > 0) {
       setFrames((prev) => [...loaded, ...prev]);
+      clearHistory();
       setActiveFrameId(loaded[0].id);
       setSelectedBoxId(null);
       setStatusMessage(
@@ -431,6 +544,7 @@ export default function App() {
     }
     if (result.frames.length > 0) {
       setFrames(result.frames);
+      clearHistory();
       setActiveFrameId(result.frames[0].id);
       setSelectedBoxId(null);
       const extras: string[] = [];
@@ -452,7 +566,7 @@ export default function App() {
         `Thư mục "${result.folderName}" không chứa tệp ảnh PNG, JPG, BMP hoặc WEBP hợp lệ.`,
       );
     }
-  }, []);
+  }, [clearHistory]);
 
   const handleOpenPcDirectFolder = useCallback(async () => {
     if (!isDirectoryPickerSupported() || isRunningInsideIframe()) {
@@ -494,7 +608,7 @@ export default function App() {
         exportFormat,
         classes,
       );
-      updateFrame(activeFrame.id, (prev) => ({ ...prev, dirty: false }));
+      updateFrame(activeFrame.id, (prev) => ({ ...prev, dirty: false }), null);
       setStatusMessage(`Đã lưu trực tiếp ${savedName} vào thư mục "${pcDirHandle.name}".`);
     } catch {
       setStatusMessage('Không thể ghi trực tiếp vào thư mục PC. Đã mở bảng Xuất nhãn dự phòng.');
@@ -640,7 +754,7 @@ export default function App() {
   // Step 3: Anomaly Detection
   const handleDetectCurrent = useCallback(() => {
     if (!activeFrame || !activeFrame.rgba || !bgModel) return;
-    const trimmedLabel = defectLabel.trim() || '1_tap_chat';
+    const trimmedLabel = defectLabel.trim() || REJECT_LABEL;
     if (!classes.includes(trimmedLabel)) {
       setClasses((prev) => [...prev, trimmedLabel]);
     }
@@ -690,11 +804,12 @@ export default function App() {
   const handleDetectBatch = useCallback(async () => {
     if (!bgModel || goodSamples.length < 10) return;
     batchCancelRef.current = false;
-    const trimmedLabel = defectLabel.trim() || '1_tap_chat';
+    const trimmedLabel = defectLabel.trim() || REJECT_LABEL;
     if (!classes.includes(trimmedLabel)) {
       setClasses((prev) => [...prev, trimmedLabel]);
     }
     let totalNew = 0;
+    pushUndo('Phát hiện mẫu lạ toàn bộ ảnh');
     for (let i = 0; i < frames.length; i++) {
       if (batchCancelRef.current) break;
       const f = frames[i];
@@ -717,11 +832,15 @@ export default function App() {
       });
       totalNew += res.newBoxes.length;
       if (res.newBoxes.length > 0) {
-        updateFrame(f.id, (prev) => ({
-          ...prev,
-          boxes: [...prev.boxes, ...res.newBoxes],
-          dirty: true,
-        }));
+        updateFrame(
+          f.id,
+          (prev) => ({
+            ...prev,
+            boxes: [...prev.boxes, ...res.newBoxes],
+            dirty: true,
+          }),
+          null,
+        );
       }
       if (f.id === activeFrameId) setLastDetection(res);
     }
@@ -742,18 +861,23 @@ export default function App() {
     thresholdMode,
     manualSigma,
     updateFrame,
+    pushUndo,
     activeFrameId,
   ]);
 
   // Box operations
   const handleUpdateBox = useCallback(
-    (updated: AnnotationBox) => {
+    (updated: AnnotationBox, undoLabel: string | null = 'Sửa khung') => {
       if (!activeFrame) return;
-      updateFrame(activeFrame.id, (prev) => ({
-        ...prev,
-        boxes: prev.boxes.map((b) => (b.id === updated.id ? updated : b)),
-        dirty: true,
-      }));
+      updateFrame(
+        activeFrame.id,
+        (prev) => ({
+          ...prev,
+          boxes: prev.boxes.map((b) => (b.id === updated.id ? updated : b)),
+          dirty: true,
+        }),
+        undoLabel,
+      );
     },
     [activeFrame, updateFrame],
   );
@@ -761,7 +885,7 @@ export default function App() {
   const handleCreateRectBox = useCallback(
     (rect: Rect, asObb: boolean) => {
       if (!activeFrame) return;
-      const label = useDefaultLabel ? defaultLabel : classes[0] || 'Loi';
+      const label = useDefaultLabel ? defaultLabel : classes[0] || GOOD_LABEL;
       const box: AnnotationBox = {
         id: `box-${Date.now().toString(36)}`,
         label,
@@ -807,7 +931,7 @@ export default function App() {
         setStatusMessage('Không tách được vật thể tại điểm nhấp (Q).');
         return;
       }
-      const label = useDefaultLabel ? defaultLabel : 'Loi';
+      const label = useDefaultLabel ? defaultLabel : classes[0] || GOOD_LABEL;
       const box: AnnotationBox = {
         id: `quick-${Date.now().toString(36)}`,
         label,
@@ -940,6 +1064,7 @@ export default function App() {
       if (opts.action === 'rename' && !dst) return 'Vui lòng nhập tên nhãn mới.';
 
       setBatchUndoSnapshot(frames.map((f) => ({ ...f, boxes: f.boxes.map((b) => ({ ...b })) })));
+      pushUndo(opts.action === 'delete' ? `Xóa hàng loạt nhãn "${src}"` : `Đổi hàng loạt nhãn "${src}"`);
       let affected = 0;
 
       setFrames((prev) =>
@@ -981,8 +1106,312 @@ export default function App() {
       setStatusMessage(summary);
       return summary;
     },
-    [frames, activeFrameId, classes],
+    [frames, activeFrameId, classes, pushUndo],
   );
+
+  // ---------- Đánh dấu tự động, tách khung, xóa nhanh (tương đương bản Windows) ----------
+
+  /** Trả về Khung Nền hiện có; nếu chưa có thì tự học từ tối đa 24 ảnh đang mở. */
+  const ensureBgModel = useCallback((): BackgroundRoiModel | null => {
+    if (bgModel) return bgModel;
+    const sources = framesRef.current.filter((f) => f.rgba) as (ImageFrame & {
+      rgba: Uint8ClampedArray;
+    })[];
+    if (sources.length === 0) return null;
+    try {
+      const model = autoLearnBackgroundModel(sources, { margin: bgMargin, maxFrames: 24 });
+      setBgModel(model);
+      return model;
+    } catch (err) {
+      setStatusMessage(err instanceof Error ? err.message : 'Không học được nền băng tải tự động.');
+      return null;
+    }
+  }, [bgModel, bgMargin]);
+
+  const describeAutoBg = (model: BackgroundRoiModel) => {
+    const rails = model.ignoreXRanges ?? [];
+    const railText =
+      rails.length > 0
+        ? `bỏ qua ${rails.length} thành băng tải (${rails.map(([a, b]) => `x ${a}–${b}`).join(', ')})`
+        : 'không thấy thành băng tải';
+    return `Đã học nền băng tải tự động từ ${model.autoLearnedFrames ?? 0} ảnh, ${railText}.`;
+  };
+
+  const handleAutoLearnBg = useCallback(() => {
+    const sources = framesRef.current.filter((f) => f.rgba) as (ImageFrame & {
+      rgba: Uint8ClampedArray;
+    })[];
+    if (sources.length === 0) {
+      setStatusMessage('Chưa có ảnh nào để học nền băng tải.');
+      return;
+    }
+    try {
+      const model = autoLearnBackgroundModel(sources, { margin: bgMargin, maxFrames: 24 });
+      setBgModel(model);
+      setToolMode('select');
+      setStatusMessage(describeAutoBg(model));
+    } catch (err) {
+      setStatusMessage(err instanceof Error ? err.message : 'Không học được nền băng tải tự động.');
+    }
+  }, [bgMargin]);
+
+  // Đánh dấu tự động luôn gán nhãn hạt tốt "Tot" (thêm vào danh sách lớp nếu thư mục chưa có),
+  // để không gán nhầm cả hạt tốt thành lớp đầu tiên của thư mục (ví dụ "tap_chat").
+  const autoMarkLabel = GOOD_LABEL;
+  const ensureGoodClass = useCallback(() => {
+    setClasses((prev) => (prev.includes(GOOD_LABEL) ? prev : [...prev, GOOD_LABEL]));
+  }, []);
+
+  const handleAutoMarkCurrent = useCallback(() => {
+    if (!activeFrame || !activeFrame.rgba) return;
+    const hadModel = Boolean(bgModel);
+    const model = ensureBgModel();
+    ensureGoodClass();
+    const res = autoMarkFrame(
+      { rgba: activeFrame.rgba, width: activeFrame.width, height: activeFrame.height },
+      model,
+      activeFrame.boxes,
+      autoMarkLabel,
+      useObb,
+      { ignoreEdge },
+    );
+    if (res.newBoxes.length > 0) {
+      updateFrame(
+        activeFrame.id,
+        (prev) => ({ ...prev, boxes: [...prev.boxes, ...res.newBoxes], dirty: true }),
+        `Đánh dấu tự động ${activeFrame.name}`,
+      );
+    }
+    const prefix = !hadModel && model ? `${describeAutoBg(model)} ` : '';
+    setStatusMessage(
+      `${prefix}Đánh dấu tự động (R): thêm ${res.newBoxes.length} khung "${autoMarkLabel}" trên ${activeFrame.name}` +
+        ` · ${res.topBottomMarked} hạt chạm mép trên/dưới · bỏ ${res.skippedExisting} hạt đã có khung, ${res.rejectedEdge} vật chạm mép bên.`,
+    );
+  }, [activeFrame, bgModel, ensureBgModel, ensureGoodClass, autoMarkLabel, useObb, ignoreEdge, updateFrame]);
+
+  const handleAutoMarkAll = useCallback(async () => {
+    const list = framesRef.current.filter((f) => f.rgba);
+    if (list.length === 0) return;
+    const hadModel = Boolean(bgModel);
+    const model = ensureBgModel();
+    ensureGoodClass();
+    pushUndo('Đánh dấu tự động toàn bộ ảnh');
+    batchCancelRef.current = false;
+    let total = 0;
+    let touched = 0;
+    for (let i = 0; i < list.length; i++) {
+      if (batchCancelRef.current) break;
+      const f = list[i];
+      setBatchProgress({ running: true, current: i + 1, total: list.length, fileName: f.name });
+      setStatusMessage(`Đánh dấu tự động ${i + 1}/${list.length}: ${f.name}...`);
+      await new Promise((r) => setTimeout(r, 0));
+      const current = framesRef.current.find((x) => x.id === f.id) ?? f;
+      const res = autoMarkFrame(
+        { rgba: f.rgba as Uint8ClampedArray, width: f.width, height: f.height },
+        model,
+        current.boxes,
+        autoMarkLabel,
+        useObb,
+        { ignoreEdge },
+      );
+      if (res.newBoxes.length > 0) {
+        total += res.newBoxes.length;
+        touched++;
+        updateFrame(
+          f.id,
+          (prev) => ({ ...prev, boxes: [...prev.boxes, ...res.newBoxes], dirty: true }),
+          null,
+        );
+      }
+    }
+    setBatchProgress(null);
+    const prefix = !hadModel && model ? `${describeAutoBg(model)} ` : '';
+    setStatusMessage(
+      `${prefix}Đánh dấu tự động toàn bộ (Shift+R): thêm ${total} khung trên ${touched}/${list.length} ảnh. Ctrl+Z để hoàn tác.`,
+    );
+  }, [bgModel, ensureBgModel, ensureGoodClass, pushUndo, autoMarkLabel, useObb, ignoreEdge, updateFrame]);
+
+  const handleSplitCurrent = useCallback(() => {
+    if (!activeFrame || !activeFrame.rgba) return;
+    if (activeFrame.boxes.length === 0) {
+      setStatusMessage('Ảnh hiện tại chưa có khung nào để tách.');
+      return;
+    }
+    const model = ensureBgModel();
+    const res = splitMultiSeedBoxes(
+      { rgba: activeFrame.rgba, width: activeFrame.width, height: activeFrame.height },
+      model,
+      activeFrame.boxes,
+    );
+    if (res.splitBoxes > 0) {
+      updateFrame(
+        activeFrame.id,
+        (prev) => ({ ...prev, boxes: res.boxes, dirty: true }),
+        `Tách khung ${activeFrame.name}`,
+      );
+      setSelectedBoxId(null);
+    }
+    setStatusMessage(
+      res.splitBoxes > 0
+        ? `Tách khung (S): ${res.splitBoxes} khung ôm nhiều hạt → ${res.createdBoxes} khung riêng. Ctrl+Z để hoàn tác.`
+        : 'Không có khung nào ôm từ 2 hạt trở lên trên ảnh này.',
+    );
+  }, [activeFrame, ensureBgModel, updateFrame]);
+
+  /** Sao lưu nhãn ra thư mục PC (nếu đã nối thư mục) trước thao tác hàng loạt. */
+  const backupBeforeBatch = useCallback(async (): Promise<string> => {
+    setBatchUndoSnapshot(
+      framesRef.current.map((f) => ({ ...f, boxes: f.boxes.map((b) => ({ ...b })) })),
+    );
+    if (!pcDirHandle) return 'nhãn cũ giữ trong bộ nhớ (Ctrl+Z hoặc Xử lý lô → Hoàn tác)';
+    try {
+      const path = await backupAnnotationsToPcDirectory(
+        pcDirHandle,
+        framesRef.current,
+        exportFormat,
+        classes,
+      );
+      return `đã sao lưu nhãn cũ vào ${path}`;
+    } catch {
+      return 'không ghi được bản sao lưu ra ổ đĩa, nhãn cũ vẫn giữ trong bộ nhớ (Ctrl+Z)';
+    }
+  }, [pcDirHandle, exportFormat, classes]);
+
+  const handleSplitAll = useCallback(async () => {
+    const list = framesRef.current.filter((f) => f.rgba && f.boxes.length > 0);
+    if (list.length === 0) {
+      setStatusMessage('Chưa có ảnh nào có khung để tách.');
+      return;
+    }
+    const ok = window.confirm(
+      `Tách mọi khung ôm từ 2 hạt trở lên thành từng khung riêng trên ${list.length} ảnh?\n` +
+        (pcDirHandle
+          ? 'Nhãn cũ sẽ được sao lưu vào thư mục _sao_luu_nhan trước khi tách.'
+          : 'Nhãn cũ được giữ trong bộ nhớ, bấm Ctrl+Z để hoàn tác.'),
+    );
+    if (!ok) return;
+    const backupNote = await backupBeforeBatch();
+    const model = ensureBgModel();
+    pushUndo('Tách khung toàn bộ ảnh');
+    let split = 0;
+    let created = 0;
+    for (let i = 0; i < list.length; i++) {
+      const f = list[i];
+      setStatusMessage(`Đang tách khung ${i + 1}/${list.length}: ${f.name}...`);
+      await new Promise((r) => setTimeout(r, 0));
+      const current = framesRef.current.find((x) => x.id === f.id) ?? f;
+      const res = splitMultiSeedBoxes(
+        { rgba: f.rgba as Uint8ClampedArray, width: f.width, height: f.height },
+        model,
+        current.boxes,
+      );
+      if (res.splitBoxes > 0) {
+        split += res.splitBoxes;
+        created += res.createdBoxes;
+        updateFrame(f.id, (prev) => ({ ...prev, boxes: res.boxes, dirty: true }), null);
+      }
+    }
+    setSelectedBoxId(null);
+    setStatusMessage(
+      `Tách khung toàn bộ ảnh: ${split} khung ôm nhiều hạt → ${created} khung riêng · ${backupNote}.`,
+    );
+  }, [pcDirHandle, backupBeforeBatch, ensureBgModel, pushUndo, updateFrame]);
+
+  const deleteBoxesOnActive = useCallback(
+    (ids: string[], label: string) => {
+      if (!activeFrame || ids.length === 0) return 0;
+      const set = new Set(ids);
+      updateFrame(
+        activeFrame.id,
+        (prev) => ({ ...prev, boxes: prev.boxes.filter((b) => !set.has(b.id)), dirty: true }),
+        label,
+      );
+      if (selectedBoxId && set.has(selectedBoxId)) setSelectedBoxId(null);
+      return ids.length;
+    },
+    [activeFrame, selectedBoxId, updateFrame],
+  );
+
+  const handleEraseRegion = useCallback(
+    (region: Rect) => {
+      if (!activeFrame) return;
+      const ids = findBoxesHitByRegion(activeFrame.boxes, region);
+      const n = deleteBoxesOnActive(ids, 'Xóa nhanh (G)');
+      setStatusMessage(
+        n > 0 ? `Xóa nhanh (G): đã xóa ${n} khung. Ctrl+Z để hoàn tác.` : 'Xóa nhanh (G): không trúng khung nào.',
+      );
+    },
+    [activeFrame, deleteBoxesOnActive],
+  );
+
+  const handleDeleteEmptyCurrent = useCallback(() => {
+    if (!activeFrame || !activeFrame.rgba) return;
+    const model = ensureBgModel();
+    const ids = findEmptyBoxIds(
+      { rgba: activeFrame.rgba, width: activeFrame.width, height: activeFrame.height },
+      model,
+      activeFrame.boxes,
+    );
+    const n = deleteBoxesOnActive(ids, 'Xóa khung trống');
+    setStatusMessage(
+      n > 0
+        ? `Xóa khung trống (Shift+G): đã xóa ${n} khung không chứa hạt trên ${activeFrame.name}.`
+        : 'Không có khung trống trên ảnh này.',
+    );
+  }, [activeFrame, ensureBgModel, deleteBoxesOnActive]);
+
+  const handleDeleteAllCurrent = useCallback(() => {
+    if (!activeFrame || activeFrame.boxes.length === 0) return;
+    const n = deleteBoxesOnActive(
+      activeFrame.boxes.map((b) => b.id),
+      'Xóa mọi khung trong ảnh',
+    );
+    setStatusMessage(`Đã xóa toàn bộ ${n} khung trên ${activeFrame.name} (Shift+Delete). Ctrl+Z để hoàn tác.`);
+  }, [activeFrame, deleteBoxesOnActive]);
+
+  const handleCleanFolder = useCallback(async () => {
+    const list = framesRef.current.filter((f) => f.rgba && f.boxes.length > 0);
+    if (list.length === 0) {
+      setStatusMessage('Chưa có khung nào để dọn.');
+      return;
+    }
+    const ok = window.confirm(
+      `Dọn cả thư mục: xóa mọi khung trống (không chứa hạt) trên ${list.length} ảnh?\n` +
+        (pcDirHandle
+          ? 'Nhãn cũ sẽ được sao lưu vào thư mục _sao_luu_nhan trước khi dọn.'
+          : 'Bấm Ctrl+Z để hoàn tác nếu cần.'),
+    );
+    if (!ok) return;
+    const backupNote = await backupBeforeBatch();
+    const model = ensureBgModel();
+    pushUndo('Dọn khung trống cả thư mục');
+    let removed = 0;
+    let touched = 0;
+    for (let i = 0; i < list.length; i++) {
+      const f = list[i];
+      setStatusMessage(`Đang dọn ${i + 1}/${list.length}: ${f.name}...`);
+      await new Promise((r) => setTimeout(r, 0));
+      const current = framesRef.current.find((x) => x.id === f.id) ?? f;
+      const ids = new Set(
+        findEmptyBoxIds(
+          { rgba: f.rgba as Uint8ClampedArray, width: f.width, height: f.height },
+          model,
+          current.boxes,
+        ),
+      );
+      if (ids.size > 0) {
+        removed += ids.size;
+        touched++;
+        updateFrame(
+          f.id,
+          (prev) => ({ ...prev, boxes: prev.boxes.filter((b) => !ids.has(b.id)), dirty: true }),
+          null,
+        );
+      }
+    }
+    setSelectedBoxId(null);
+    setStatusMessage(`Dọn cả thư mục: xóa ${removed} khung trống trên ${touched} ảnh · ${backupNote}.`);
+  }, [pcDirHandle, backupBeforeBatch, ensureBgModel, pushUndo, updateFrame]);
 
   // Cloud AI previews & endpoints
   const aiTargetPreview = useMemo(() => {
@@ -1128,6 +1557,19 @@ export default function App() {
         void handleSaveActiveFrame();
         return;
       }
+      if (!isInput && e.ctrlKey && !e.altKey) {
+        const ck = e.key.toLowerCase();
+        if (ck === 'z' && !e.shiftKey) {
+          e.preventDefault();
+          handleUndo();
+          return;
+        }
+        if (ck === 'y' || (ck === 'z' && e.shiftKey)) {
+          e.preventDefault();
+          handleRedo();
+          return;
+        }
+      }
       if (e.ctrlKey && e.key.toLowerCase() === 'd' && selectedBoxId) {
         e.preventDefault();
         handleDuplicateBox(selectedBoxId);
@@ -1151,12 +1593,35 @@ export default function App() {
 
       if (isInput) return;
 
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+
       const k = e.key.toLowerCase();
+      if (e.shiftKey) {
+        if (k === 'r') {
+          e.preventDefault();
+          void handleAutoMarkAll();
+          return;
+        }
+        if (k === 'g') {
+          e.preventDefault();
+          handleDeleteEmptyCurrent();
+          return;
+        }
+        if (e.key === 'Delete') {
+          e.preventDefault();
+          handleDeleteAllCurrent();
+          return;
+        }
+      }
       if (e.key === '+' || e.key === '=') setZoomTrigger({ type: 'in', seq: Date.now() });
       else if (e.key === '-') setZoomTrigger({ type: 'out', seq: Date.now() });
       else if (k === 'v') setToolMode('select');
       else if (k === 'w') setToolMode('drawRect');
-      else if (k === 'e' || k === 'r') setToolMode('drawObb');
+      else if (k === 'e') setToolMode('drawObb');
+      else if (k === 'r') handleAutoMarkCurrent();
+      else if (k === 's') handleSplitCurrent();
+      else if (k === 'g') setToolMode((m) => (m === 'erase' ? 'select' : 'erase'));
+      else if (e.key === 'Escape') setToolMode('select');
       else if (k === 'q') setToolMode('quickClick');
       else if (k === 'p') setToolMode('markXY');
       else if (k === 'z' && selectedBox) handleRotateSelectedBox(1);
@@ -1166,11 +1631,15 @@ export default function App() {
       else if (e.key === 'ArrowLeft' || k === 'a') goPrevFrame();
       else if (e.key === 'ArrowRight' || k === 'd') goNextFrame();
       else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedBoxId && activeFrame) {
-        updateFrame(activeFrame.id, (prev) => ({
-          ...prev,
-          boxes: prev.boxes.filter((b) => b.id !== selectedBoxId),
-          dirty: true,
-        }));
+        updateFrame(
+          activeFrame.id,
+          (prev) => ({
+            ...prev,
+            boxes: prev.boxes.filter((b) => b.id !== selectedBoxId),
+            dirty: true,
+          }),
+          'Xóa khung',
+        );
         setSelectedBoxId(null);
       }
     };
@@ -1187,6 +1656,13 @@ export default function App() {
     handleDuplicateBox,
     handleRotateSelectedBox,
     handleSaveActiveFrame,
+    handleUndo,
+    handleRedo,
+    handleAutoMarkCurrent,
+    handleAutoMarkAll,
+    handleSplitCurrent,
+    handleDeleteEmptyCurrent,
+    handleDeleteAllCurrent,
   ]);
 
   const railBtnClass = (active: boolean) =>
@@ -1441,6 +1917,15 @@ export default function App() {
               <Crosshair className="w-4 h-4" strokeWidth={1.75} />
               <span>Điểm XY</span>
             </button>
+            <button
+              type="button"
+              onClick={() => setToolMode((m) => (m === 'erase' ? 'select' : 'erase'))}
+              title="Xóa nhanh: nhấp vào khung hoặc kéo vùng để xóa (G)"
+              className={railBtnClass(toolMode === 'erase')}
+            >
+              <Eraser className="w-4 h-4" strokeWidth={1.75} />
+              <span>Xóa (G)</span>
+            </button>
             <div className="grid grid-cols-2 gap-1 pt-0.5">
               <button
                 type="button"
@@ -1459,11 +1944,15 @@ export default function App() {
                 aria-label="Xóa khung đang chọn"
                 onClick={() => {
                   if (!selectedBoxId || !activeFrame) return;
-                  updateFrame(activeFrame.id, (prev) => ({
-                    ...prev,
-                    boxes: prev.boxes.filter((b) => b.id !== selectedBoxId),
-                    dirty: true,
-                  }));
+                  updateFrame(
+                    activeFrame.id,
+                    (prev) => ({
+                      ...prev,
+                      boxes: prev.boxes.filter((b) => b.id !== selectedBoxId),
+                      dirty: true,
+                    }),
+                    'Xóa khung',
+                  );
                   setSelectedBoxId(null);
                 }}
                 className="h-8 rounded-md border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-600 dark:text-slate-300 hover:text-[#dc2626] hover:bg-red-50 dark:hover:bg-red-950/30 disabled:opacity-35"
@@ -1480,6 +1969,24 @@ export default function App() {
             <div className="px-1 text-[10px] font-semibold text-[#556378] dark:text-slate-400">
               Tự động
             </div>
+            <button
+              type="button"
+              onClick={handleAutoMarkCurrent}
+              title="Đánh dấu tự động mọi hạt trên ảnh này (R). Shift+R: toàn bộ ảnh. Chưa có Khung Nền thì tự học nền từ 24 ảnh."
+              className={railBtnClass(false)}
+            >
+              <ListChecks className="w-4 h-4" strokeWidth={1.75} />
+              <span>Đánh dấu (R)</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleSplitCurrent}
+              title="Tách khung ôm nhiều hạt thành từng khung riêng trên ảnh này (S)"
+              className={railBtnClass(false)}
+            >
+              <Split className="w-4 h-4" strokeWidth={1.75} />
+              <span>Tách (S)</span>
+            </button>
             <button
               type="button"
               onClick={() => {
@@ -1525,6 +2032,82 @@ export default function App() {
             >
               <Sparkles className="w-4 h-4" strokeWidth={1.75} />
               <span>Duyệt AI</span>
+            </button>
+          </div>
+
+          <div className="h-px bg-[#e5e9f0] dark:bg-slate-800" />
+
+          {/* Group 3b: Sửa nhanh & hoàn tác */}
+          <div className="space-y-1">
+            <div className="px-1 text-[10px] font-semibold text-[#556378] dark:text-slate-400">
+              Sửa nhanh
+            </div>
+            <div className="grid grid-cols-2 gap-1">
+              <button
+                type="button"
+                disabled={!historyInfo.undo}
+                onClick={handleUndo}
+                title={historyInfo.undo ? `Hoàn tác: ${historyInfo.undo} (Ctrl+Z)` : 'Hoàn tác (Ctrl+Z)'}
+                aria-label="Hoàn tác"
+                className="h-8 rounded-md border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-35"
+              >
+                <Undo2 className="w-3.5 h-3.5" strokeWidth={1.75} />
+              </button>
+              <button
+                type="button"
+                disabled={!historyInfo.redo}
+                onClick={handleRedo}
+                title={historyInfo.redo ? `Làm lại: ${historyInfo.redo} (Ctrl+Y)` : 'Làm lại (Ctrl+Y)'}
+                aria-label="Làm lại"
+                className="h-8 rounded-md border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-35"
+              >
+                <Redo2 className="w-3.5 h-3.5" strokeWidth={1.75} />
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={handleDeleteEmptyCurrent}
+              title="Xóa các khung không chứa hạt trên ảnh này (Shift+G)"
+              className={railBtnClass(false)}
+            >
+              <Square className="w-4 h-4" strokeWidth={1.75} />
+              <span>Khung trống</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleDeleteAllCurrent}
+              title="Xóa mọi khung trên ảnh này (Shift+Delete)"
+              className={railBtnClass(false)}
+            >
+              <Trash2 className="w-4 h-4" strokeWidth={1.75} />
+              <span>Xóa hết ảnh</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleAutoMarkAll()}
+              title="Đánh dấu tự động toàn bộ ảnh (Shift+R)"
+              className={railBtnClass(false)}
+            >
+              <ListChecks className="w-4 h-4" strokeWidth={1.75} />
+              <span>Đánh dấu hết</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleSplitAll()}
+              title="Tách khung ôm nhiều hạt: toàn bộ ảnh (hỏi trước, sao lưu nhãn cũ)"
+              className={railBtnClass(false)}
+            >
+              <Split className="w-4 h-4" strokeWidth={1.75} />
+              <span>Tách hết</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleCleanFolder()}
+              title="Dọn cả thư mục: xóa mọi khung trống trên toàn bộ ảnh (hỏi trước, sao lưu nhãn cũ)"
+              className={railBtnClass(false)}
+            >
+              <Eraser className="w-4 h-4" strokeWidth={1.75} />
+              <span>Dọn thư mục</span>
             </button>
           </div>
 
@@ -1815,7 +2398,9 @@ export default function App() {
               rgbnMode={rgbnMode}
               zoomTrigger={zoomTrigger}
               onSelectBox={setSelectedBoxId}
-              onUpdateBox={handleUpdateBox}
+              onUpdateBox={(b) => handleUpdateBox(b, null)}
+              onBeginBoxEdit={() => pushUndo('Kéo / sửa khung')}
+              onEraseRegion={handleEraseRegion}
               onCreateRectBox={handleCreateRectBox}
               onQuickClick={handleQuickClick}
               onAddFeaturePoint={handleAddFeaturePoint}
@@ -1848,6 +2433,7 @@ export default function App() {
               onStartDrawBgRoi={() =>
                 setToolMode((m) => (m === 'drawBgRoi' ? 'select' : 'drawBgRoi'))
               }
+              onAutoLearnBg={handleAutoLearnBg}
               onClearBgRoi={() => {
                 setBgModel(null);
                 setStatusMessage('Đã bỏ Khung Nền — quay về chế độ tách nền viền 3 px.');
@@ -2024,7 +2610,7 @@ export default function App() {
         onChangeFormat={setExportFormat}
         onMarkSaved={() => {
           if (!activeFrame) return;
-          updateFrame(activeFrame.id, (prev) => ({ ...prev, dirty: false }));
+          updateFrame(activeFrame.id, (prev) => ({ ...prev, dirty: false }), null);
           setStatusMessage(`Đã xuất và đánh dấu lưu nhãn ${activeFrame.name} (${exportFormat}).`);
         }}
         onClose={() => setExportSheetOpen(false)}
@@ -2083,6 +2669,7 @@ export default function App() {
         onExecuteBatch={handleExecuteBatchEdit}
         onUndoBatch={() => {
           if (!batchUndoSnapshot) return;
+          pushUndo('Hoàn tác xử lý lô');
           setFrames(batchUndoSnapshot);
           setBatchUndoSnapshot(null);
           setStatusMessage('Đã hoàn tác thao tác xử lý nhãn hàng loạt.');

@@ -19,7 +19,8 @@ export type ToolMode =
   | 'quickClick'
   | 'markXY'
   | 'drawBgRoi'
-  | 'pickGoodSample';
+  | 'pickGoodSample'
+  | 'erase';
 
 export interface ChannelRange {
   min: number;
@@ -40,6 +41,14 @@ export interface BackgroundRoiModel {
   bgGrayMean: number;
   bgPixelCount: number;
   sourceImageId: string;
+  /**
+   * Các dải cột [x0, x1] thành băng tải / viền máy tìm thấy lúc học (chỉ để ghi nhận).
+   * Có trường này nghĩa là nền được học tự động: khi tách hạt, thành băng tải được tìm lại
+   * trên từng ảnh và coi là nền, và không bỏ vật nào vì chạm mép.
+   */
+  ignoreXRanges?: [number, number][];
+  /** Số ảnh đã dùng khi học nền tự động. */
+  autoLearnedFrames?: number;
 }
 
 export interface FeatureVector {
@@ -70,7 +79,7 @@ export interface AnnotationBox {
   angleDeg?: number;
   score?: number;
   reasons?: string[];
-  source: 'manual' | 'anomaly' | 'quick' | 'ai' | 'simulation' | 'svm';
+  source: 'manual' | 'anomaly' | 'quick' | 'ai' | 'simulation' | 'svm' | 'auto' | 'split';
   verified?: boolean;
   difficult?: boolean;
   visible?: boolean;

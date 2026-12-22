@@ -265,6 +265,12 @@ export function serializeBackgroundRoiIni(model: BackgroundRoiModel): string {
     `gr_max=${model.channels.gr.max}`,
     `bg_gray_mean=${Math.round(model.bgGrayMean)}`,
     `bg_pixel_count=${model.bgPixelCount}`,
+    ...(model.ignoreXRanges
+      ? [
+          `ignore_x=${model.ignoreXRanges.map(([a, b]) => `${Math.round(a)}-${Math.round(b)}`).join(';')}`,
+          `auto_frames=${model.autoLearnedFrames ?? 0}`,
+        ]
+      : []),
   ].join('\n');
 }
 
@@ -272,6 +278,7 @@ export function parseBackgroundRoiIni(iniText: string): BackgroundRoiModel | nul
   const lines = iniText.split(/\r?\n/);
   let inSection = false;
   const map: Record<string, number> = {};
+  let ignoreXRaw: string | null = null;
 
   for (const raw of lines) {
     const line = raw.trim();
@@ -284,6 +291,10 @@ export function parseBackgroundRoiIni(iniText: string): BackgroundRoiModel | nul
     const eq = line.indexOf('=');
     if (eq <= 0) continue;
     const key = line.slice(0, eq).trim().toLowerCase();
+    if (key === 'ignore_x') {
+      ignoreXRaw = line.slice(eq + 1).trim();
+      continue;
+    }
     const val = Number(line.slice(eq + 1).trim());
     if (Number.isFinite(val)) {
       map[key] = val;
@@ -311,6 +322,15 @@ export function parseBackgroundRoiIni(iniText: string): BackgroundRoiModel | nul
   ];
   if (!required.every((k) => k in map)) return null;
 
+  let ignoreXRanges: [number, number][] | undefined;
+  if (ignoreXRaw !== null) {
+    ignoreXRanges = [];
+    for (const part of (ignoreXRaw as string).split(';')) {
+      const m = /^\s*(\d+)\s*-\s*(\d+)\s*$/.exec(part);
+      if (m) ignoreXRanges.push([Number(m[1]), Number(m[2])]);
+    }
+  }
+
   return {
     roi: { x: map.x, y: map.y, w: map.w, h: map.h },
     margin: clamp(Math.round(map.margin), 4, 50),
@@ -325,5 +345,8 @@ export function parseBackgroundRoiIni(iniText: string): BackgroundRoiModel | nul
     bgGrayMean: map.bg_gray_mean ?? Math.round((map.r_min + map.r_max + map.g_min + map.g_max + map.b_min + map.b_max) / 6),
     bgPixelCount: map.bg_pixel_count ?? Math.max(1, map.w * map.h),
     sourceImageId: 'simulation.ini',
+    ...(ignoreXRanges
+      ? { ignoreXRanges, autoLearnedFrames: map.auto_frames ?? undefined }
+      : {}),
   };
 }
