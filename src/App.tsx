@@ -91,6 +91,7 @@ import { AuditReportModal } from './components/AuditReportModal';
 import { OfflineIndicator, PcDesktopModal } from './components/PcDesktopModal';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 import { usePWAInstall } from './hooks/usePWAInstall';
+import { DEFAULT_SHARPEN_PERCENT } from './vision/displayEnhance';
 import {
   isDirectoryPickerSupported,
   isRunningInsideIframe,
@@ -233,6 +234,11 @@ export default function App() {
   const [brightness, setBrightness] = useState<number>(100);
   const [gamma, setGamma] = useState<number>(1.0);
   const [rgbnMode, setRgbnMode] = useState<RgbnMode>('RGB');
+  // Chỉ ảnh hưởng hiển thị; ảnh gốc đưa vào nhận diện giữ nguyên.
+  const [sharpenPercent, setSharpenPercent] = useState<number>(() =>
+    typeof savedPrefs?.sharpenPercent === 'number' ? savedPrefs.sharpenPercent : DEFAULT_SHARPEN_PERCENT,
+  );
+  const [pixelZoom, setPixelZoom] = useState<boolean>(() => Boolean(savedPrefs?.pixelZoom));
   const [displayLabels, setDisplayLabels] = useState<boolean>(true);
   const [hideAllBoxes, setHideAllBoxes] = useState<boolean>(false);
   const [drawSquares, setDrawSquares] = useState<boolean>(false);
@@ -320,12 +326,12 @@ export default function App() {
     try {
       localStorage.setItem(
         UI_PREFS_KEY,
-        JSON.stringify({ darkMode, bottomBarVisible, collapsedCols }),
+        JSON.stringify({ darkMode, bottomBarVisible, collapsedCols, sharpenPercent, pixelZoom }),
       );
     } catch {
       // Ignore storage quota errors
     }
-  }, [darkMode, bottomBarVisible, collapsedCols]);
+  }, [darkMode, bottomBarVisible, collapsedCols, sharpenPercent, pixelZoom]);
 
   const filteredFrames = useMemo(
     () =>
@@ -2235,9 +2241,9 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setDisplayPopoverOpen((v) => !v)}
-                  title="Chỉnh Độ sáng, Gamma & Vẽ hình vuông"
+                  title="Chỉnh Độ sáng, Gamma, Độ sắc nét & Vẽ hình vuông"
                   className={`h-7 px-2 rounded-md text-xs flex items-center gap-1 transition-colors ${
-                    brightness !== 100 || gamma !== 1 || drawSquares || displayPopoverOpen
+                    brightness !== 100 || gamma !== 1 || drawSquares || displayPopoverOpen || pixelZoom
                       ? 'bg-[#0072CE]/12 text-[#0056b3] dark:text-sky-300 font-medium'
                       : 'text-[#556378] dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
                   }`}
@@ -2277,6 +2283,48 @@ export default function App() {
                         className="w-full accent-[#0056b3]"
                       />
                     </div>
+                    <div className="space-y-1">
+                      <div className="flex justify-between">
+                        <span className="text-[#556378] dark:text-slate-400">Độ sắc nét</span>
+                        <span className="font-mono tabular-nums">
+                          {sharpenPercent === 0 ? 'Tắt' : `${sharpenPercent}%`}
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={200}
+                        step={10}
+                        value={sharpenPercent}
+                        onChange={(e) => setSharpenPercent(Number(e.target.value))}
+                        aria-label="Độ sắc nét"
+                        className="w-full accent-[#0056b3]"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <span className="text-[#556378] dark:text-slate-400">Khi phóng to</span>
+                      <div className="grid grid-cols-2 gap-1 p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800">
+                        {[
+                          { v: false, label: 'Mịn nét', title: 'Nội suy chất lượng cao, không vỡ hạt' },
+                          { v: true, label: 'Điểm ảnh', title: 'Giữ ô vuông từng điểm ảnh gốc' },
+                        ].map((opt) => (
+                          <button
+                            key={opt.label}
+                            type="button"
+                            title={opt.title}
+                            aria-pressed={pixelZoom === opt.v}
+                            onClick={() => setPixelZoom(opt.v)}
+                            className={`h-6 rounded-md transition-colors ${
+                              pixelZoom === opt.v
+                                ? 'bg-white dark:bg-slate-900 text-[#0056b3] dark:text-sky-300 font-medium shadow-xs'
+                                : 'text-[#556378] dark:text-slate-400'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
                     <label className="flex items-center gap-2 cursor-pointer pt-1 border-t border-slate-100 dark:border-slate-800">
                       <input
                         type="checkbox"
@@ -2302,6 +2350,8 @@ export default function App() {
                           setBrightness(100);
                           setGamma(1.0);
                           setRgbnMode('RGB');
+                          setSharpenPercent(DEFAULT_SHARPEN_PERCENT);
+                          setPixelZoom(false);
                         }}
                         className="text-[#0056b3] dark:text-sky-400 hover:underline"
                       >
@@ -2396,6 +2446,8 @@ export default function App() {
               brightness={brightness}
               gamma={gamma}
               rgbnMode={rgbnMode}
+              sharpenPercent={sharpenPercent}
+              pixelZoom={pixelZoom}
               zoomTrigger={zoomTrigger}
               onSelectBox={setSelectedBoxId}
               onUpdateBox={(b) => handleUpdateBox(b, null)}
