@@ -214,7 +214,7 @@ export const PcDesktopModal: React.FC<PcDesktopModalProps> = ({
         main: 'electron/main.cjs',
         version: '3.3.0',
         description: 'HPLabel 3.3 - Phần mềm gán nhãn ảnh X-ray Hợp Phát X600',
-        author: 'Hợp Phát',
+        author: { name: 'Hợp Phát' },
       },
       // Giao diện đã được Vite đóng gói sẵn trong dist/, main.cjs chỉ dùng module có sẵn
       // của Node/Electron, nên không cần đưa node_modules vào app.asar (giảm ~80 MB).
