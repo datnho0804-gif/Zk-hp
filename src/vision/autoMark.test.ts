@@ -36,9 +36,11 @@ test('Học nền tự động: tìm thành băng tải phải và tách hạt n
   const f1 = frames[0];
   const seg = segmentImage(f1.rgba, f1.width, f1.height, auto, { ignoreEdge: true });
   assert.ok(seg.beltForegroundPercent < 0.1, `Belt noise ${seg.beltForegroundPercent}%`);
-  // 21 tốt + 2 dính nhau (tách 2) + 6 lỗi = 29; hạt chạm thành băng tải bị bỏ.
-  assert.equal(seg.candidates.length, 29, `got ${seg.candidates.length}`);
-  assert.ok(seg.rejected.some((r) => r.rejectedReason === 'edge'));
+  // 21 tốt + 2 dính nhau (tách 2) + 6 lỗi = 29, cộng hạt nằm sát thành băng tải: phần nằm trên
+  // băng vẫn được đánh dấu (như nhãn thật có truncated=1), còn thành băng tải không bao giờ thành khung.
+  assert.equal(seg.candidates.length, 30, `got ${seg.candidates.length}`);
+  assert.ok(seg.candidates.every((c) => c.rect.x + c.rect.w <= rails[0][0] + 1));
+  assert.equal(seg.rejected.filter((r) => r.rejectedReason === 'edge').length, 0);
 
   const round = parseBackgroundRoiIni(serializeBackgroundRoiIni(auto));
   assert.deepEqual(round?.ignoreXRanges, auto.ignoreXRanges);

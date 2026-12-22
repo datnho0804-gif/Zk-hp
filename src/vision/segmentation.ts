@@ -442,7 +442,8 @@ function buildSegmentedObject(
   const edgeHit = edgeMode === 'sides' ? touchesBlocked : touchesEdge;
   if (ignoreEdge && edgeHit) {
     rejectedReason = 'edge';
-  } else if (n < minArea) {
+  } else if (n < minArea || Math.min(maxX - minX + 1, maxY - minY + 1) < 4) {
+    // Vật mảnh dưới 4 px (đường nối băng tải, vết xước) không phải hạt.
     rejectedReason = 'small';
   } else if (n > maxArea) {
     rejectedReason = 'large';
@@ -468,7 +469,7 @@ function buildSegmentedObject(
 }
 
 /**
- * - 'sides' (mặc định): chỉ bỏ vật chạm mép trái/phải (hoặc chạm thành băng tải đã học tự động).
+ * - 'sides' (mặc định): chỉ bỏ vật chạm mép trái/phải khi dùng Khung Nền vẽ tay.
  *   Hạt chạm mép trên/dưới (bị cắt do băng tải chạy dọc) vẫn được đánh dấu như bản Windows.
  * - 'all': bỏ mọi vật chạm bất kỳ mép nào (hành vi cũ 3.3).
  */
@@ -476,19 +477,15 @@ export type EdgeMode = 'sides' | 'all';
 
 /**
  * Đánh dấu các cột mà vật chạm vào thì bị coi là "chạm mép".
- * - Nền học tự động (có ignoreXRanges): chỉ cột sát thành băng tải; mép ảnh phía không có thành
- *   băng tải được tự do (hạt bị cắt ở đó vẫn được đánh dấu).
+ * - Nền học tự động (có ignoreXRanges): không cột nào. Thành băng tải đã bị xóa khỏi mặt nạ,
+ *   nên hạt bị cắt ở mép ảnh hay sát thành băng tải vẫn được đánh dấu phần nằm trên băng
+ *   (đúng cách người dùng gán nhãn ảnh X600 thật, có truncated=1).
  * - Nền vẽ tay hoặc không có nền: 2 cột ngoài cùng bên trái và bên phải.
  */
 export function buildBlockedColumns(width: number, bgModel: BackgroundRoiModel | null): Uint8Array {
   const cols = new Uint8Array(width);
   const ranges = bgModel?.ignoreXRanges;
   if (ranges) {
-    for (const [a, b] of ranges) {
-      for (const x of [a - 1, a - 2, b + 1, b + 2]) {
-        if (x >= 0 && x < width) cols[x] = 1;
-      }
-    }
     return cols;
   }
   cols[0] = 1;

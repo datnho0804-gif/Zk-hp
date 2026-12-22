@@ -1155,12 +1155,18 @@ export default function App() {
     }
   }, [bgMargin]);
 
-  const autoMarkLabel = classes.includes(GOOD_LABEL) ? GOOD_LABEL : classes[0] || GOOD_LABEL;
+  // Đánh dấu tự động luôn gán nhãn hạt tốt "Tot" (thêm vào danh sách lớp nếu thư mục chưa có),
+  // để không gán nhầm cả hạt tốt thành lớp đầu tiên của thư mục (ví dụ "tap_chat").
+  const autoMarkLabel = GOOD_LABEL;
+  const ensureGoodClass = useCallback(() => {
+    setClasses((prev) => (prev.includes(GOOD_LABEL) ? prev : [...prev, GOOD_LABEL]));
+  }, []);
 
   const handleAutoMarkCurrent = useCallback(() => {
     if (!activeFrame || !activeFrame.rgba) return;
     const hadModel = Boolean(bgModel);
     const model = ensureBgModel();
+    ensureGoodClass();
     const res = autoMarkFrame(
       { rgba: activeFrame.rgba, width: activeFrame.width, height: activeFrame.height },
       model,
@@ -1181,13 +1187,14 @@ export default function App() {
       `${prefix}Đánh dấu tự động (R): thêm ${res.newBoxes.length} khung "${autoMarkLabel}" trên ${activeFrame.name}` +
         ` · ${res.topBottomMarked} hạt chạm mép trên/dưới · bỏ ${res.skippedExisting} hạt đã có khung, ${res.rejectedEdge} vật chạm mép bên.`,
     );
-  }, [activeFrame, bgModel, ensureBgModel, autoMarkLabel, useObb, ignoreEdge, updateFrame]);
+  }, [activeFrame, bgModel, ensureBgModel, ensureGoodClass, autoMarkLabel, useObb, ignoreEdge, updateFrame]);
 
   const handleAutoMarkAll = useCallback(async () => {
     const list = framesRef.current.filter((f) => f.rgba);
     if (list.length === 0) return;
     const hadModel = Boolean(bgModel);
     const model = ensureBgModel();
+    ensureGoodClass();
     pushUndo('Đánh dấu tự động toàn bộ ảnh');
     batchCancelRef.current = false;
     let total = 0;
@@ -1222,7 +1229,7 @@ export default function App() {
     setStatusMessage(
       `${prefix}Đánh dấu tự động toàn bộ (Shift+R): thêm ${total} khung trên ${touched}/${list.length} ảnh. Ctrl+Z để hoàn tác.`,
     );
-  }, [bgModel, ensureBgModel, pushUndo, autoMarkLabel, useObb, ignoreEdge, updateFrame]);
+  }, [bgModel, ensureBgModel, ensureGoodClass, pushUndo, autoMarkLabel, useObb, ignoreEdge, updateFrame]);
 
   const handleSplitCurrent = useCallback(() => {
     if (!activeFrame || !activeFrame.rgba) return;

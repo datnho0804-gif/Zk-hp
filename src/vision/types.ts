@@ -42,9 +42,9 @@ export interface BackgroundRoiModel {
   bgPixelCount: number;
   sourceImageId: string;
   /**
-   * Các dải cột [x0, x1] (tính cả hai đầu) là thành băng tải / viền máy, luôn coi là nền.
-   * Chỉ có khi nền được học tự động; khi đó mép trái/phải ảnh không còn bị coi là "mép"
-   * trừ khi có thành băng tải ở phía đó.
+   * Các dải cột [x0, x1] thành băng tải / viền máy tìm thấy lúc học (chỉ để ghi nhận).
+   * Có trường này nghĩa là nền được học tự động: khi tách hạt, thành băng tải được tìm lại
+   * trên từng ảnh và coi là nền, và không bỏ vật nào vì chạm mép.
    */
   ignoreXRanges?: [number, number][];
   /** Số ảnh đã dùng khi học nền tự động. */

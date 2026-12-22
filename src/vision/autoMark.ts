@@ -21,6 +21,13 @@ export interface MarkingOptions {
   maxArea?: number;
 }
 
+/**
+ * Diện tích nhỏ nhất (px) của một hạt khi đánh dấu tự động. Thử trên 25 ảnh X600 thật:
+ * tạp chất nhỏ nhất người dùng gán nhãn cỡ 18×19 px; ngưỡng 120 bắt đủ 123/123 khung đã gán,
+ * ngưỡng 220 cũ bỏ sót 2.
+ */
+export const AUTO_MARK_MIN_AREA = 120;
+
 let idCounter = 0;
 function newId(prefix: string): string {
   idCounter = (idCounter + 1) % 1_000_000;
@@ -46,7 +53,7 @@ export function segmentForMarking(
   const base = {
     ignoreEdge: opts.ignoreEdge ?? true,
     edgeMode: opts.edgeMode ?? 'sides',
-    minArea: opts.minArea,
+    minArea: opts.minArea ?? AUTO_MARK_MIN_AREA,
     maxArea: opts.maxArea,
   } as const;
   const first = segmentImage(img.rgba, img.width, img.height, bgModel, base);
@@ -138,7 +145,7 @@ export function splitMultiSeedBoxes(
   if (boxes.length === 0) return { boxes, splitBoxes: 0, createdBoxes: 0 };
   // Không bỏ vật chạm mép ở đây: khung người dùng đã vẽ thì vẫn tách được.
   const seg = segmentForMarking(img, bgModel, { ...opts, ignoreEdge: false });
-  const minArea = opts.minArea ?? 220;
+  const minArea = opts.minArea ?? AUTO_MARK_MIN_AREA;
   const objs = seg.objects.filter((o) => o.area >= minArea);
   const out: AnnotationBox[] = [];
   let splitBoxes = 0;

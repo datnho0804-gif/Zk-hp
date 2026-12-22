@@ -142,7 +142,11 @@ export function computeForegroundMask(
       mask[i] = isBg ? 0 : 1;
     }
 
-    applyIgnoreXRanges(mask, width, height, bgModel.ignoreXRanges);
+    if (bgModel.ignoreXRanges) {
+      // Nền tự học: tìm thành băng tải riêng cho từng ảnh, vì mỗi camera có thể có thành băng tải
+      // ở phía khác nhau (ảnh X600 thật: camera 0 ở mép phải, camera 1 ở mép trái).
+      applyIgnoreXRanges(mask, width, height, detectRailsInImage(rgba, width, height, bgModel));
+    }
     return { mask, bgGrayMean: bgModel.bgGrayMean };
   }
 
@@ -218,30 +222,44 @@ function median(values: number[]): number {
 }
 
 /**
- * Tìm các dải cột thành băng tải: cột tối hơn hẳn mặt băng ở mọi ảnh và nối liền tới mép trái
+ * Tìm các dải cột thành băng tải: cột khác hẳn màu mặt băng ở mọi ảnh và nối liền tới mép trái
  * hoặc mép phải ảnh. Trả về [x0, x1] (tính cả hai đầu).
  */
 export function detectSideRails(sources: AutoBackgroundSource[]): [number, number][] {
   if (sources.length === 0) return [];
   const width = sources[0].width;
-  const colMedians: number[][] = Array.from({ length: width }, () => []);
+  // Trung vị màu từng cột (R, G, B) của mỗi ảnh, rồi trung vị qua các ảnh.
+  const colR: number[][] = Array.from({ length: width }, () => []);
+  const colG: number[][] = Array.from({ length: width }, () => []);
+  const colB: number[][] = Array.from({ length: width }, () => []);
   for (const src of sources) {
     if (src.width !== width) continue;
     const stepY = Math.max(1, Math.floor(src.height / 96));
     for (let x = 0; x < width; x++) {
-      const vals: number[] = [];
+      const rs: number[] = [];
+      const gs: number[] = [];
+      const bs: number[] = [];
       for (let y = 0; y < src.height; y += stepY) {
         const idx = (y * width + x) * 4;
-        vals.push(0.299 * src.rgba[idx] + 0.587 * src.rgba[idx + 1] + 0.114 * src.rgba[idx + 2]);
+        rs.push(src.rgba[idx]);
+        gs.push(src.rgba[idx + 1]);
+        bs.push(src.rgba[idx + 2]);
       }
-      colMedians[x].push(median(vals));
+      colR[x].push(median(rs));
+      colG[x].push(median(gs));
+      colB[x].push(median(bs));
     }
   }
-  const perCol = colMedians.map((v) => median(v));
-  const beltGray = median(perCol);
-  // Thành băng tải tối hơn mặt băng rõ rệt (>= 30% và >= 35 mức xám) ở trung vị nhiều ảnh.
-  const railThreshold = Math.min(beltGray - 35, beltGray * 0.7);
-  const isRail = (x: number) => perCol[x] < railThreshold;
+  const mr = colR.map(median);
+  const mg = colG.map(median);
+  const mb = colB.map(median);
+  const beltR = median(mr);
+  const beltG = median(mg);
+  const beltB = median(mb);
+  // Thành băng tải / viền máy: màu cột khác hẳn màu mặt băng (khoảng cách RGB > 40),
+  // ví dụ dải xám đen cạnh băng xanh. Lỗ trên băng và hạt rải rác không đổi trung vị cột.
+  const isRail = (x: number) =>
+    Math.hypot(mr[x] - beltR, mg[x] - beltG, mb[x] - beltB) > 40;
   const maxRailWidth = Math.floor(width * 0.25);
   const ranges: [number, number][] = [];
 
@@ -253,6 +271,47 @@ export function detectSideRails(sources: AutoBackgroundSource[]): [number, numbe
   while (r >= 0 && isRail(r)) r--;
   if (r < width - 1 && width - 1 - r <= maxRailWidth) ranges.push([Math.max(0, r - 1), width - 1]);
 
+  return ranges;
+}
+
+/** Màu mặt băng (R, G, B) suy từ giữa các dải kênh của Khung Nền. */
+function beltColorOf(model: BackgroundRoiModel): [number, number, number] {
+  const mid = (c: ChannelRange) => (c.min + c.max) / 2;
+  return [mid(model.channels.r), mid(model.channels.g), mid(model.channels.b)];
+}
+
+/**
+ * Tìm thành băng tải trên một ảnh: dải cột nối mép trái/phải có màu trung vị khác hẳn
+ * màu mặt băng (khoảng cách RGB > 40), rộng tối đa 25 % ảnh.
+ */
+export function detectRailsInImage(
+  rgba: Uint8ClampedArray,
+  width: number,
+  height: number,
+  model: BackgroundRoiModel,
+): [number, number][] {
+  const [br, bgc, bb] = beltColorOf(model);
+  const stepY = Math.max(1, Math.floor(height / 64));
+  const maxRailWidth = Math.floor(width * 0.25);
+  const isRail = (x: number) => {
+    const rs: number[] = [];
+    const gs: number[] = [];
+    const bs: number[] = [];
+    for (let y = 0; y < height; y += stepY) {
+      const idx = (y * width + x) * 4;
+      rs.push(rgba[idx]);
+      gs.push(rgba[idx + 1]);
+      bs.push(rgba[idx + 2]);
+    }
+    return Math.hypot(median(rs) - br, median(gs) - bgc, median(bs) - bb) > 40;
+  };
+  const ranges: [number, number][] = [];
+  let l = 0;
+  while (l < width && l <= maxRailWidth && isRail(l)) l++;
+  if (l > 0 && l <= maxRailWidth) ranges.push([0, Math.min(width - 1, l + 4)]); // +4 px: dải chuyển tiếp sát thành băng tải
+  let r = width - 1;
+  while (r >= 0 && width - 1 - r <= maxRailWidth && isRail(r)) r--;
+  if (r < width - 1 && width - 1 - r <= maxRailWidth) ranges.push([Math.max(0, r - 4), width - 1]);
   return ranges;
 }
 
@@ -319,13 +378,14 @@ export function autoLearnBackgroundModel(
     throw new Error('Ảnh quá nhỏ để học nền tự động. Hãy vẽ Khung Nền bằng tay.');
   }
 
-  // Ô băng trống: sáng (độ xám gần mức phổ biến nhất của các ô sáng) và ít biến động.
+  // Ô băng trống: sáng (độ xám trong ±12 % mức của các ô sáng, để lấy cả dải băng hơi tối sát
+  // thành băng tải) và ít biến động.
   const means = blocks.map((b) => b.mean).sort((a, b) => a - b);
   const brightRef = means[Math.floor(means.length * 0.75)];
   const stds = blocks.map((b) => b.std).sort((a, b) => a - b);
   const stdRef = stds[Math.floor(stds.length * 0.5)];
   let chosen = blocks.filter(
-    (b) => Math.abs(b.mean - brightRef) <= Math.max(6, brightRef * 0.06) && b.std <= stdRef * 1.25 + 1,
+    (b) => Math.abs(b.mean - brightRef) <= Math.max(6, brightRef * 0.12) && b.std <= stdRef * 1.25 + 1,
   );
   if (chosen.length < 4) {
     chosen = [...blocks].sort((a, b) => b.mean - a.mean).slice(0, Math.max(4, Math.ceil(blocks.length * 0.3)));

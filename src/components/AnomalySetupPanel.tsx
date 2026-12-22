@@ -363,7 +363,7 @@ export const AnomalySetupPanel: React.FC<AnomalySetupPanelProps> = ({
                   onChange={(e) => onToggleIgnoreEdge(e.target.checked)}
                   className="rounded border-slate-300 accent-[#0056b3]"
                 />
-                Bỏ qua vật chạm mép trái/phải và thành băng tải (vẫn đánh dấu hạt chạm mép trên/dưới)
+                Bỏ qua vật chạm mép trái/phải khi dùng Khung Nền vẽ tay (mép trên/dưới và nền tự học luôn đánh dấu)
               </label>
             </div>
 
