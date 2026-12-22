@@ -17,6 +17,7 @@ import {
   resizeBoxCorner,
   rotateBox,
 } from '../vision/boxOperations';
+import { resampleRegion, sharpenForDisplay } from '../vision/displayEnhance';
 
 export interface CanvasViewportProps {
   frame: ImageFrame | null;
@@ -33,6 +34,10 @@ export interface CanvasViewportProps {
   brightness: number; // 30..200, default 100
   gamma: number; // 0.3..2.5, default 1.0
   rgbnMode: RgbnMode;
+  /** Tăng nét hiển thị (unsharp mask), 0 = tắt. Không ảnh hưởng dữ liệu nhận diện. */
+  sharpenPercent?: number;
+  /** true: phóng to giữ ô điểm ảnh vuông (xem từng pixel); false: nội suy mịn chất lượng cao. */
+  pixelZoom?: boolean;
   zoomTrigger?: { type: 'in' | 'out' | 'fit' | 'actual'; seq: number };
   onSelectBox: (id: string | null) => void;
   onUpdateBox: (box: AnnotationBox) => void;
@@ -117,6 +122,8 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
   brightness,
   gamma,
   rgbnMode,
+  sharpenPercent = 0,
+  pixelZoom = false,
   zoomTrigger,
   onSelectBox,
   onUpdateBox,
@@ -134,6 +141,11 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const minimapRef = useRef<HTMLCanvasElement>(null);
   const imageOffscreenRef = useRef<HTMLCanvasElement | null>(null);
+  /** Điểm ảnh hiển thị (sau độ sáng/gamma/tăng nét), dùng cho nội suy chất lượng cao. */
+  const displayPixelsRef = useRef<Uint8ClampedArray | null>(null);
+  /** Vùng nhìn thấy đã lấy mẫu lại đúng từng pixel màn hình (Lanczos/Catmull-Rom). */
+  const refinedRef = useRef<{ key: string; canvas: HTMLCanvasElement; dx: number; dy: number } | null>(null);
+  const [refineTick, setRefineTick] = useState(0);
   const maskOffscreenRef = useRef<HTMLCanvasElement | null>(null);
 
   const [viewportSize, setViewportSize] = useState({ w: 800, h: 500 });
@@ -314,10 +326,16 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
     off.height = frame.height;
     const ctx = off.getContext('2d');
     if (ctx) {
-      const pixels = applyImageDisplayTransform(frame.rgba, brightness, gamma, rgbnMode);
+      const toned = applyImageDisplayTransform(frame.rgba, brightness, gamma, rgbnMode);
+      const pixels =
+        sharpenPercent > 0 ? sharpenForDisplay(toned, frame.width, frame.height, sharpenPercent) : toned;
       ctx.putImageData(new ImageData(pixels, frame.width, frame.height), 0, 0);
+      displayPixelsRef.current = pixels;
+    } else {
+      displayPixelsRef.current = null;
     }
     imageOffscreenRef.current = off;
+    refinedRef.current = null;
     setRenderTick((t) => t + 1);
 
     if (prevFrameIdRef.current !== frame.id) {
@@ -329,7 +347,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
       setIsFitMode(true);
       onZoomChange(Math.round(z * 100));
     }
-  }, [frame, brightness, gamma, rgbnMode, computeFitZoom, clampPan, viewportSize.w, viewportSize.h, onZoomChange]);
+  }, [frame, brightness, gamma, rgbnMode, sharpenPercent, computeFitZoom, clampPan, viewportSize.w, viewportSize.h, onZoomChange]);
 
   // Rebuild offscreen mask preview canvas
   useEffect(() => {
@@ -424,6 +442,67 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
     [toScreen],
   );
 
+  /** Phần ảnh gốc đang nằm trong khung nhìn (theo pixel nguyên, có lề 1 px). */
+  const visibleSourceRect = useCallback(() => {
+    if (!frame) return null;
+    const x0 = Math.max(0, Math.floor(-pan.x / zoom) - 1);
+    const y0 = Math.max(0, Math.floor(-pan.y / zoom) - 1);
+    const x1 = Math.min(frame.width, Math.ceil((viewportSize.w - pan.x) / zoom) + 1);
+    const y1 = Math.min(frame.height, Math.ceil((viewportSize.h - pan.y) / zoom) + 1);
+    if (x1 <= x0 || y1 <= y0) return null;
+    return { sx: x0, sy: y0, sw: x1 - x0, sh: y1 - y0 };
+  }, [frame, pan, zoom, viewportSize]);
+
+  const makeRefineKey = useCallback(() => {
+    if (!frame) return null;
+    const dpr = window.devicePixelRatio || 1;
+    return `${frame.id}|${renderTick}|${zoom}|${pan.x}|${pan.y}|${viewportSize.w}|${viewportSize.h}|${dpr}|${pixelZoom}`;
+  }, [frame, renderTick, zoom, pan, viewportSize, pixelZoom]);
+
+  // Sau khi ngừng kéo/zoom ~90 ms: lấy mẫu lại vùng nhìn thấy bằng Lanczos3 (thu nhỏ, phóng ≤2×)
+  // hoặc Catmull-Rom (phóng >2×), đúng từng pixel vật lý của màn hình (tính cả tỉ lệ Windows).
+  useEffect(() => {
+    const pixels = displayPixelsRef.current;
+    if (!frame || !pixels) return;
+    const key = makeRefineKey();
+    if (!key || refinedRef.current?.key === key) return;
+    const dpr = window.devicePixelRatio || 1;
+    const screenScale = zoom * dpr;
+    // Chế độ "Điểm ảnh" khi phóng to: giữ ô vuông nguyên bản, không cần lấy mẫu lại.
+    if (pixelZoom && screenScale >= 1) return;
+    // Đúng 1:1 với pixel màn hình: trình duyệt đã vẽ chính xác.
+    if (Math.abs(screenScale - 1) < 1e-3) return;
+
+    const timer = window.setTimeout(() => {
+      const left = Math.max(0, pan.x);
+      const top = Math.max(0, pan.y);
+      const right = Math.min(viewportSize.w, pan.x + frame.width * zoom);
+      const bottom = Math.min(viewportSize.h, pan.y + frame.height * zoom);
+      if (right <= left || bottom <= top) return;
+      const dx0 = Math.floor(left * dpr);
+      const dy0 = Math.floor(top * dpr);
+      const dx1 = Math.ceil(right * dpr);
+      const dy1 = Math.ceil(bottom * dpr);
+      const dw = dx1 - dx0;
+      const dh = dy1 - dy0;
+      if (dw <= 0 || dh <= 0 || dw * dh > 12_000_000) return;
+      const sx = (dx0 / dpr - pan.x) / zoom;
+      const sy = (dy0 / dpr - pan.y) / zoom;
+      const sw = dw / dpr / zoom;
+      const sh = dh / dpr / zoom;
+      const data = resampleRegion(pixels, frame.width, frame.height, sx, sy, sw, sh, dw, dh);
+      const c = document.createElement('canvas');
+      c.width = dw;
+      c.height = dh;
+      const cctx = c.getContext('2d');
+      if (!cctx) return;
+      cctx.putImageData(new ImageData(data, dw, dh), 0, 0);
+      refinedRef.current = { key, canvas: c, dx: dx0, dy: dy0 };
+      setRefineTick((t) => t + 1);
+    }, 90);
+    return () => window.clearTimeout(timer);
+  }, [frame, zoom, pan, viewportSize, pixelZoom, renderTick, makeRefineKey]);
+
   // Main Canvas Render
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -440,14 +519,33 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
     if (!frame || !imageOffscreenRef.current) return;
 
     ctx.save();
-    ctx.imageSmoothingEnabled = zoom < 4;
-    ctx.drawImage(
-      imageOffscreenRef.current,
-      pan.x,
-      pan.y,
-      frame.width * zoom,
-      frame.height * zoom,
-    );
+    const refined = refinedRef.current;
+    const refineKey = makeRefineKey();
+    if (refined && refineKey && refined.key === refineKey) {
+      // Ảnh đã lấy mẫu lại đúng lưới pixel màn hình: vẽ 1:1, không co giãn thêm.
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.drawImage(refined.canvas, refined.dx, refined.dy);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    } else {
+      // Bản xem nhanh khi đang kéo/zoom: chỉ vẽ phần nhìn thấy, nội suy "high" của trình duyệt.
+      const vis = visibleSourceRect();
+      if (vis) {
+        const screenScale = zoom * dpr;
+        ctx.imageSmoothingEnabled = !(pixelZoom && screenScale >= 1);
+        ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(
+          imageOffscreenRef.current,
+          vis.sx,
+          vis.sy,
+          vis.sw,
+          vis.sh,
+          pan.x + vis.sx * zoom,
+          pan.y + vis.sy * zoom,
+          vis.sw * zoom,
+          vis.sh * zoom,
+        );
+      }
+    }
 
     if (showMaskPreview && maskOffscreenRef.current) {
       ctx.drawImage(
@@ -652,6 +750,8 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
     displayLabels,
     hideAllBoxes,
     renderTick,
+    refineTick,
+    pixelZoom,
     getRotateHandleScreen,
   ]);
 
@@ -672,6 +772,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
     if (!ctx) return;
 
     ctx.clearRect(0, 0, mw, mh);
+    ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(imageOffscreenRef.current, 0, 0, mw, mh);
 
     const scaleX = mw / frame.width;
@@ -1046,6 +1147,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
       ref={containerRef}
       data-testid="x600-canvas-container"
       data-zoom={Math.round(zoom * 100)}
+      data-render-quality={refinedRef.current && refinedRef.current.key === makeRefineKey() ? 'refined' : 'preview'}
       data-tool={toolMode}
       className={`relative flex-1 overflow-hidden bg-[#11161f] dark:bg-[#080c14] select-none ${cursorClass}`}
       onWheel={handleWheel}
