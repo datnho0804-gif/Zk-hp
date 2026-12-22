@@ -361,6 +361,9 @@ function buildSegmentedObject(
   const interiorGrays: number[] = [];
   let sumRB = 0;
   let sumG = 0;
+  let sumR = 0;
+  let sumGreen = 0;
+  let sumB = 0;
   let interiorCount = 0;
 
   for (let i = 0; i < n; i++) {
@@ -392,6 +395,9 @@ function buildSegmentedObject(
       interiorGrays.push(gray);
       sumG += gray;
       sumRB += r - b;
+      sumR += r;
+      sumGreen += g;
+      sumB += b;
       interiorCount++;
     }
   }
@@ -407,6 +413,9 @@ function buildSegmentedObject(
       interiorGrays.push(gray);
       sumG += gray;
       sumRB += r - b;
+      sumR += r;
+      sumGreen += g;
+      sumB += b;
       interiorCount++;
     }
   }
@@ -436,6 +445,11 @@ function buildSegmentedObject(
     darkSpotMax,
     colorShift,
     intensityStd,
+    meanColor: [
+      sumR / Math.max(1, interiorCount),
+      sumGreen / Math.max(1, interiorCount),
+      sumB / Math.max(1, interiorCount),
+    ],
   };
 
   let rejectedReason: 'edge' | 'small' | 'large' | undefined;

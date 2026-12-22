@@ -59,6 +59,8 @@ export interface FeatureVector {
   darkSpotMax: number;
   colorShift: number;
   intensityStd: number;
+  /** Màu trung bình (R, G, B) phần lõi hạt; dùng để so màu với bộ mẫu Tốt. */
+  meanColor?: [number, number, number];
 }
 
 export interface GoodSample {
@@ -124,8 +126,16 @@ export interface SegmentedObject {
   pixelIndices: number[];
 }
 
+export interface ColorModel {
+  mean: [number, number, number];
+  /** Ma trận hiệp phương sai nghịch đảo 3×3, xếp theo hàng. */
+  invCov: number[];
+}
+
 export interface AnomalyModelStats {
   count: number;
+  /** Mô hình màu của mẫu Tốt (khoảng cách Mahalanobis trên R, G, B); có khi đủ ≥ 5 mẫu có màu. */
+  color?: ColorModel | null;
   means: FeatureVector;
   stds: FeatureVector;
   autoThreshold: number;
