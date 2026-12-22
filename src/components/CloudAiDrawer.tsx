@@ -137,7 +137,7 @@ const AiKeyBox: React.FC<{ open: boolean }> = ({ open }) => {
           spellCheck={false}
           value={keyInput}
           onChange={(e) => setKeyInput(e.target.value)}
-          placeholder="Dán khóa bắt đầu bằng AIza..."
+          placeholder="Dán khóa (AIza... hoặc AQ.Ab...)"
           className="flex-1 min-w-0 min-h-[36px] px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-[#0f172a] dark:text-slate-100"
         />
         <button

@@ -33,6 +33,8 @@ const PREFERRED_PORT = 47833;
 // Khóa Gemini lấy từ biến môi trường GEMINI_API_KEY, hoặc khóa người dùng nhập trong app
 // (lưu trong thư mục dữ liệu của app, mã hóa bằng Windows DPAPI khi có thể; không nằm trong repo).
 
+const GEMINI_KEY_REGEX = /^(AIza|AQ\.)[A-Za-z0-9._-]{30,}$/;
+
 function apiKeyFilePath() {
   return path.join(app.getPath('userData'), 'gemini-api-key.bin');
 }
@@ -126,9 +128,11 @@ async function handleApiRequest(req, res, cleanUrl) {
   try {
     const body = await readJsonBody(req, 15 * 1024 * 1024);
     if (cleanUrl === '/api/ai/key') {
-      const key = typeof body.key === 'string' ? body.key.trim() : '';
-      if (key && !/^[A-Za-z0-9_\-]{20,200}$/.test(key)) {
-        throw new AiError(400, 'Khóa Gemini API có ký tự không hợp lệ.');
+      // Bỏ khoảng trắng và dấu nháy dính theo khi dán.
+      const key = typeof body.key === 'string' ? body.key.trim().replace(/^["']+|["']+$/g, '') : '';
+      // Khóa Gemini có hai dạng: cũ "AIza..." và mới "AQ.Ab..." (có dấu chấm).
+      if (key && !GEMINI_KEY_REGEX.test(key)) {
+        throw new AiError(400, 'Khóa Gemini API không đúng dạng. Khóa phải bắt đầu bằng "AIza" hoặc "AQ.".');
       }
       writeStoredApiKey(key);
       const { source } = currentApiKey();

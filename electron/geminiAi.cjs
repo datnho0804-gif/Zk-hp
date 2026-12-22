@@ -23,6 +23,9 @@ function stripDataUrlPrefix(dataUrl) {
 
 function describeHttpError(status, detail) {
   if (status === 400 && /API key/i.test(detail)) return 'Khóa Gemini API không hợp lệ. Hãy kiểm tra lại khóa đã nhập.';
+  if (/ACCESS_TOKEN_TYPE_UNSUPPORTED/.test(detail)) {
+    return 'Google từ chối khóa "AQ." này (ACCESS_TOKEN_TYPE_UNSUPPORTED). Hãy kiểm tra đã chép đủ cả khóa. Nếu vẫn lỗi, tạo khóa mới trong Google AI Studio, hoặc tạo khóa dạng "AIza" trong Google Cloud Console (APIs & Services > Credentials).';
+  }
   if (status === 401 || status === 403) return 'Khóa Gemini API không có quyền dùng mô hình này hoặc đã bị khóa.';
   if (status === 404) return 'Không tìm thấy mô hình Gemini. Có thể tên mô hình đã đổi.';
   if (status === 429) return 'Đã vượt hạn mức gọi Gemini. Hãy đợi một lúc rồi thử lại.';
@@ -60,7 +63,9 @@ async function callGemini({ apiKey, model, parts, systemInstruction, generationC
     data = {};
   }
   if (!res.ok) {
-    const detail = (data && data.error && data.error.message) || '';
+    const err = (data && data.error) || {};
+    const reasons = JSON.stringify(err.details || []);
+    const detail = `${err.message || ''} ${/ACCESS_TOKEN_TYPE_UNSUPPORTED/.test(reasons) ? 'ACCESS_TOKEN_TYPE_UNSUPPORTED' : ''}`.trim();
     throw new AiError(res.status >= 500 ? 502 : 400, describeHttpError(res.status, detail));
   }
   const candidate = data.candidates && data.candidates[0];
