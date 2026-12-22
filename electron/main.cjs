@@ -55,6 +55,7 @@ async function createMainWindow() {
     minHeight: 680,
     title: 'HPLabel 3.3 — Hợp Phát X600 Desktop',
     backgroundColor: '#11161f',
+    icon: path.join(__dirname, process.platform === 'win32' ? 'icon.ico' : 'icon.png'),
     autoHideMenuBar: false,
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),

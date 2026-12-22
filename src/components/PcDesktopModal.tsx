@@ -206,6 +206,7 @@ export const PcDesktopModal: React.FC<PcDesktopModalProps> = ({
           },
         ],
         artifactName: 'HPLabel-3.3-Portable.exe',
+        icon: 'electron/icon.ico',
       },
     };
     downloadTextFile('package-pc.json', JSON.stringify(pkgConfig, null, 2), 'application/json');
