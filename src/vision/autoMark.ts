@@ -229,3 +229,25 @@ export function findBoxesHitByRegion(boxes: AnnotationBox[], region: Rect): stri
     })
     .map((b) => b.id);
 }
+
+/**
+ * Chọn các hạt dùng làm mẫu Tốt cho "Mẫu lạ" từ một ảnh đã gán nhãn.
+ * Người dùng X600 chỉ đóng khung tạp chất, nên hạt nào không nằm trong khung lỗi (nhãn khác
+ * `goodLabel`) được coi là hạt Tốt. Bỏ hạt chạm mép trên/dưới vì hạt bị cắt có hình dạng lệch.
+ */
+export function pickGoodSampleCandidates(
+  img: FrameImage,
+  bgModel: BackgroundRoiModel | null,
+  existingBoxes: AnnotationBox[],
+  goodLabel: string,
+  opts: MarkingOptions = {},
+): SegmentedObject[] {
+  const seg = segmentForMarking(img, bgModel, opts);
+  const defectBoxes = existingBoxes.filter((b) => b.visible !== false && b.label !== goodLabel);
+  return seg.candidates.filter((obj) => {
+    if (obj.rect.y <= 1 || obj.rect.y + obj.rect.h >= img.height - 1) return false;
+    return !defectBoxes.some(
+      (b) => pointInBox(obj.centroid.x, obj.centroid.y, b) || computeIoU(boxBounds(b), obj.rect) > 0.1,
+    );
+  });
+}
