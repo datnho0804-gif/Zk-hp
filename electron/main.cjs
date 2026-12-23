@@ -197,6 +197,9 @@ function startStaticDistServer(distDir) {
 
 // ---------- Thư mục ảnh trên ổ đĩa (giống bản HPLabel gốc) ----------
 let dirtyCount = 0;
+// Tự lưu đang bật: thoát thì tự ghi nhãn, không hỏi.
+let autoSaveOn = false;
+let autoSaveCloseFailed = false;
 let closeApproved = false;
 
 function registerDiskIpc() {
@@ -210,7 +213,9 @@ function registerDiskIpc() {
   });
   ipcMain.handle('hplabel:open-dir', (_evt, opts) => diskFs.openDir(opts));
   ipcMain.handle('hplabel:read-image', (_evt, filePath) => diskFs.readImageFile(filePath));
-  ipcMain.handle('hplabel:save-label', (_evt, opts) => diskFs.saveLabel(opts));
+  ipcMain.handle('hplabel:save-label', (_evt, opts) =>
+    diskFs.saveLabel(opts, path.join(app.getPath('userData'), 'label-backups')),
+  );
   ipcMain.handle('hplabel:backup-labels', (_evt, files) =>
     diskFs.backupLabels(files, path.join(app.getPath('userData'), 'label-backups')),
   );
@@ -222,8 +227,12 @@ function registerDiskIpc() {
   ipcMain.on('hplabel:dirty-count', (_evt, count) => {
     dirtyCount = Number(count) || 0;
   });
+  ipcMain.on('hplabel:auto-save', (_evt, on) => {
+    autoSaveOn = Boolean(on);
+  });
   ipcMain.on('hplabel:close-ready', (_evt, saved) => {
     // Lưu lỗi thì giữ cửa sổ mở; giao diện đã báo lỗi.
+    if (!saved) autoSaveCloseFailed = true; // lần đóng sau sẽ hỏi như thường
     if (!saved || !mainWindow) return;
     closeApproved = true;
     mainWindow.close();
@@ -235,6 +244,10 @@ function guardUnsavedLabels(win) {
   win.on('close', (evt) => {
     if (closeApproved || dirtyCount === 0) return;
     evt.preventDefault();
+    if (autoSaveOn && !autoSaveCloseFailed) {
+      win.webContents.send('hplabel:save-before-close');
+      return;
+    }
     const choice = dialog.showMessageBoxSync(win, {
       type: 'warning',
       title: 'HPLabel',

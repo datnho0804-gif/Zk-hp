@@ -15,6 +15,7 @@ contextBridge.exposeInMainWorld('hplabelDesktop', {
   showInFolder: (targetPath) => ipcRenderer.invoke('hplabel:show-in-folder', targetPath),
   openPath: (targetPath) => ipcRenderer.invoke('hplabel:open-path', targetPath),
   setDirtyCount: (count) => ipcRenderer.send('hplabel:dirty-count', count),
+  setAutoSave: (on) => ipcRenderer.send('hplabel:auto-save', on),
   onSaveBeforeClose: (handler) => {
     const listener = async () => {
       let ok = false;

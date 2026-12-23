@@ -53,6 +53,7 @@ export interface DesktopDiskBridge {
   showInFolder?: (targetPath: string) => Promise<boolean>;
   openPath?: (targetPath: string) => Promise<string>;
   setDirtyCount?: (count: number) => void;
+  setAutoSave?: (on: boolean) => void;
   onSaveBeforeClose?: (handler: () => Promise<boolean>) => () => void;
 }
 

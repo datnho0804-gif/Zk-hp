@@ -119,10 +119,12 @@ import {
   openLocalPcDirectory,
   saveAnnotationToPcDirectory,
   saveSimulationIniToPcDirectory,
+  createPcSaveBackupSession,
   describeLabelTarget,
   getLabelDirectory,
   type PcDirectoryHandleLike,
   type PcFolderLayout,
+  type PcSaveBackupSession,
   type PcFolderLoadResult,
 } from './utils/pcFileSystem';
 
@@ -371,6 +373,7 @@ export default function App() {
   // Tự lưu: ảnh đã có nhãn được ghi ra ổ đĩa ngay sau khi sửa (nhớ giữa các lần mở app).
   const [autoSaveLabeled, setAutoSaveLabeled] = useState<boolean>(() => Boolean(savedPrefs?.autoSaveLabeled));
   const autoSaveBusyRef = useRef(false);
+  const pcSaveBackupRef = useRef<PcSaveBackupSession | null>(null);
   // Bản .exe: thư mục ảnh trên ổ đĩa (đường dẫn thật), giống bản HPLabel gốc.
   const [diskWs, setDiskWs] = useState<DiskWorkspace | null>(null);
   const [diskModalOpen, setDiskModalOpen] = useState(false);
@@ -779,7 +782,10 @@ export default function App() {
       if (diskWs && frame.diskPath) return saveFrameToDisk(frame, diskWs, exportFormat, classes);
       if (pcDirHandle) {
         const labelDir = await getLabelDirectory(pcDirHandle, pcLayout);
-        return saveAnnotationToPcDirectory(labelDir, frame, exportFormat, classes);
+        if (pcSaveBackupRef.current?.root !== pcDirHandle) {
+          pcSaveBackupRef.current = createPcSaveBackupSession(pcDirHandle);
+        }
+        return saveAnnotationToPcDirectory(labelDir, frame, exportFormat, classes, pcSaveBackupRef.current);
       }
       throw new Error('Chưa mở thư mục ảnh trên ổ đĩa.');
     },
@@ -901,18 +907,37 @@ export default function App() {
     return () => window.clearTimeout(t);
   }, [frames, autoSaveLabeled, canDirectSave, saveLabeledFrames]);
 
+  // Tự lưu khi chuyển sang ảnh khác (như bản gốc), không chờ hết 0,8 giây.
+  const prevActiveIdRef = useRef(activeFrameId);
+  useEffect(() => {
+    if (prevActiveIdRef.current === activeFrameId) return;
+    prevActiveIdRef.current = activeFrameId;
+    if (autoSaveLabeled && canDirectSave) void saveLabeledFrames({ onlyDirty: true, quiet: true });
+  }, [activeFrameId, autoSaveLabeled, canDirectSave, saveLabeledFrames]);
+
   // Bản .exe: báo số ảnh chưa lưu để hỏi khi thoát ("Lưu và thoát / Thoát không lưu / Hủy"), như bản gốc.
-  const unsavedDiskCount = useMemo(
-    () => (canDirectSave ? frames.filter((f) => f.dirty && !f.isSynthetic).length : 0),
-    [frames, canDirectSave],
-  );
+  // Tự lưu đang bật thì thoát là tự ghi, không hỏi. Chỉ tính ảnh cần ghi (đã có nhãn hoặc đã có tệp nhãn).
+  const needsSave = (f: ImageFrame) => f.dirty && !f.isSynthetic && (f.boxes.length > 0 || Boolean(f.hasLabelFile));
+  const unsavedDiskCount = canDirectSave ? frames.filter(needsSave).length : 0;
   useEffect(() => {
     window.hplabelDesktop?.setDirtyCount?.(unsavedDiskCount);
+  }, [unsavedDiskCount]);
+  useEffect(() => {
+    window.hplabelDesktop?.setAutoSave?.(autoSaveLabeled && canDirectSave);
+  }, [autoSaveLabeled, canDirectSave]);
+  // Trình duyệt không chờ ghi được khi đóng tab: còn ảnh chưa lưu thì hỏi trước khi rời trang.
+  useEffect(() => {
+    if (window.hplabelDesktop?.setDirtyCount || unsavedDiskCount === 0) return;
+    const warn = (e: BeforeUnloadEvent) => e.preventDefault();
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
   }, [unsavedDiskCount]);
   useEffect(
     () =>
       window.hplabelDesktop?.onSaveBeforeClose?.(async () => {
-        const pending = framesRef.current.filter((f) => f.dirty && !f.isSynthetic);
+        const pending = framesRef.current.filter(
+          (f) => f.dirty && !f.isSynthetic && (f.boxes.length > 0 || Boolean(f.hasLabelFile)),
+        );
         for (const f of pending) {
           try {
             await writeFrameLabel(f);
