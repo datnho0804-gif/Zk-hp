@@ -85,7 +85,7 @@ function getBaseStem(fileName: string): string {
   return noExt.replace(/_obb$/i, '').toLowerCase();
 }
 
-async function decodeImageFile(file: File): Promise<{
+export async function decodeImageFile(file: Blob & { name?: string }): Promise<{
   width: number;
   height: number;
   rgba: Uint8ClampedArray;
@@ -95,7 +95,7 @@ async function decodeImageFile(file: File): Promise<{
     const img = await new Promise<HTMLImageElement>((resolve, reject) => {
       const el = new Image();
       el.onload = () => resolve(el);
-      el.onerror = () => reject(new Error(`Không thể giải mã tệp ảnh ${file.name}`));
+      el.onerror = () => reject(new Error(`Không thể giải mã tệp ảnh ${file.name ?? ''}`));
       el.src = url;
     });
     const canvas = document.createElement('canvas');

@@ -5,16 +5,6 @@ interface BeforeInstallPromptEvent extends Event {
   userChoice: Promise<{ outcome: 'accepted' | 'dismissed'; platform: string }>;
 }
 
-declare global {
-  interface Window {
-    hplabelDesktop?: {
-      isElectron: boolean;
-      platform: string;
-      version: string;
-    };
-  }
-}
-
 export function usePWAInstall() {
   const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
   const [isInstalled, setIsInstalled] = useState<boolean>(false);
