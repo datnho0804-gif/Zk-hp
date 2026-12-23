@@ -301,6 +301,9 @@ export const ShortcutsSheet: React.FC<{ open: boolean; onClose: () => void }> = 
 }) => {
   if (!open) return null;
   const rows: [string, string][] = [
+    ['Ctrl + S / Ctrl + Shift + S', 'Lưu nhãn ảnh đang xem / Lưu mọi ảnh đã có nhãn'],
+    ['Ctrl + R', 'Đổi thư mục lưu nhãn (bản .exe, sau khi mở thư mục đĩa)'],
+    ['F5', 'Tải lại giao diện (bản .exe)'],
     ['Ctrl + K', 'Mở / đóng khung thiết lập Phát hiện mẫu khác thường'],
     ['Ctrl + J', 'Hỏi AI đám mây về khung đang chọn hoặc cả ảnh'],
     ['Ctrl + Shift + J', 'AI duyệt lại toàn bộ các khung trên ảnh'],

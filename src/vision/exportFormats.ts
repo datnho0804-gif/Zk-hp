@@ -24,7 +24,7 @@ export function exportPascalVOC(frame: ImageFrame): string {
         '  <object>',
         `    <name>${escapeXml(box.label)}</name>`,
         '    <pose>Unspecified</pose>',
-        '    <truncated>0</truncated>',
+        `    <truncated>${box.truncated ? 1 : 0}</truncated>`,
         `    <difficult>${box.difficult ? 1 : 0}</difficult>`,
         '    <bndbox>',
         `      <xmin>${xmin}</xmin>`,
