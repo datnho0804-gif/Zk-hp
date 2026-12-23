@@ -256,7 +256,7 @@ function splitTouchingComponent(
   return groups.filter((g) => g.length > 0);
 }
 
-function buildSegmentedObject(
+export function buildSegmentedObject(
   id: number,
   pixels: number[],
   rgba: Uint8ClampedArray,
