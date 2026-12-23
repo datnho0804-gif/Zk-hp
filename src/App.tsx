@@ -225,6 +225,13 @@ function loadInitialFrames(): ImageFrame[] {
   });
 }
 
+/** Ảnh dùng để học nền băng tải. Có ảnh thật thì bỏ ảnh mẫu dựng sẵn, vì nền của chúng khác hẳn. */
+function beltSourceFrames(frames: ImageFrame[]) {
+  const usable = frames.filter((f) => f.rgba) as (ImageFrame & { rgba: Uint8ClampedArray })[];
+  const real = usable.filter((f) => !f.isSynthetic);
+  return real.length > 0 ? real : usable;
+}
+
 function readUiPrefs() {
   try {
     const raw = localStorage.getItem(UI_PREFS_KEY);
@@ -946,9 +953,7 @@ export default function App() {
   /** Trả về Khung Nền hiện có; nếu chưa có thì tự học từ tối đa 24 ảnh đang mở. */
   const ensureBgModel = useCallback((): BackgroundRoiModel | null => {
     if (bgModel) return bgModel;
-    const sources = framesRef.current.filter((f) => f.rgba) as (ImageFrame & {
-      rgba: Uint8ClampedArray;
-    })[];
+    const sources = beltSourceFrames(framesRef.current);
     if (sources.length === 0) return null;
     try {
       const model = autoLearnBackgroundModel(sources, { margin: bgMargin, maxFrames: 24 });
@@ -1476,9 +1481,7 @@ export default function App() {
   };
 
   const handleAutoLearnBg = useCallback(() => {
-    const sources = framesRef.current.filter((f) => f.rgba) as (ImageFrame & {
-      rgba: Uint8ClampedArray;
-    })[];
+    const sources = beltSourceFrames(framesRef.current);
     if (sources.length === 0) {
       setStatusMessage('Chưa có ảnh nào để học nền băng tải.');
       return;
@@ -1538,7 +1541,7 @@ export default function App() {
       activeFrame.boxes,
       autoMarkLabel,
       useObb,
-      { ignoreEdge },
+      { ignoreEdge, onlyForeign: autoMarkKind === 'reject' },
     );
     if (res.newBoxes.length > 0) {
       updateFrame(
@@ -1550,9 +1553,10 @@ export default function App() {
     const prefix = !hadModel && model ? `${describeAutoBg(model)} ` : '';
     setStatusMessage(
       `${prefix}Đánh dấu tự động (R): thêm ${res.newBoxes.length} khung "${autoMarkLabel}" trên ${activeFrame.name}` +
+        (autoMarkKind === 'reject' ? ` · bỏ qua ${res.skippedCashew} hạt điều` : '') +
         ` · ${res.topBottomMarked} hạt chạm mép trên/dưới · bỏ ${res.skippedExisting} hạt đã có khung, ${res.rejectedEdge} vật chạm mép bên.`,
     );
-  }, [activeFrame, bgModel, ensureBgModel, ensureGoodClass, autoMarkLabel, useObb, ignoreEdge, updateFrame]);
+  }, [activeFrame, bgModel, ensureBgModel, ensureGoodClass, autoMarkKind, autoMarkLabel, useObb, ignoreEdge, updateFrame]);
 
   const handleAutoMarkAll = useCallback(async () => {
     const list = framesRef.current.filter((f) => f.rgba);
@@ -1564,6 +1568,7 @@ export default function App() {
     batchCancelRef.current = false;
     let total = 0;
     let touched = 0;
+    let skippedCashew = 0;
     for (let i = 0; i < list.length; i++) {
       if (batchCancelRef.current) break;
       const f = list[i];
@@ -1577,8 +1582,9 @@ export default function App() {
         current.boxes,
         autoMarkLabel,
         useObb,
-        { ignoreEdge },
+        { ignoreEdge, onlyForeign: autoMarkKind === 'reject' },
       );
+      skippedCashew += res.skippedCashew;
       if (res.newBoxes.length > 0) {
         total += res.newBoxes.length;
         touched++;
@@ -1592,9 +1598,11 @@ export default function App() {
     setBatchProgress(null);
     const prefix = !hadModel && model ? `${describeAutoBg(model)} ` : '';
     setStatusMessage(
-      `${prefix}Đánh dấu tự động toàn bộ (Shift+R): thêm ${total} khung "${autoMarkLabel}" trên ${touched}/${list.length} ảnh. Ctrl+Z để hoàn tác.`,
+      `${prefix}Đánh dấu tự động toàn bộ (Shift+R): thêm ${total} khung "${autoMarkLabel}" trên ${touched}/${list.length} ảnh` +
+        (autoMarkKind === 'reject' ? `, bỏ qua ${skippedCashew} hạt điều` : '') +
+        '. Ctrl+Z để hoàn tác.',
     );
-  }, [bgModel, ensureBgModel, ensureGoodClass, pushUndo, autoMarkLabel, useObb, ignoreEdge, updateFrame]);
+  }, [bgModel, ensureBgModel, ensureGoodClass, pushUndo, autoMarkKind, autoMarkLabel, useObb, ignoreEdge, updateFrame]);
 
   const handleSplitCurrent = useCallback(() => {
     if (!activeFrame || !activeFrame.rgba) return;

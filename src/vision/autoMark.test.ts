@@ -89,3 +89,18 @@ test('Tách khung ôm nhiều hạt, xóa khung trống và xóa nhanh theo vùn
   assert.deepEqual(findBoxesHitByRegion([big, single, empty], { x: 0, y: 0, w: 300, h: 100 }).sort(), ['big', 'empty']);
   assert.deepEqual(findBoxesHitByRegion([big, single, empty], { x: 1900, y: 300, w: 1, h: 1 }), []);
 });
+
+test('Hạt phế: chỉ đánh dấu tạp chất, hạt điều được bỏ qua mà không cần dạy trước', () => {
+  const frames = (['frame1', 'frame2', 'goodBatch'] as const).map((p) => generateSyntheticX600Frame(p));
+  const bg = autoLearnBackgroundModel(frames);
+  const all = frames.map((f) => autoMarkFrame(f, bg, [], 'phế', false));
+  const foreign = frames.map((f) => autoMarkFrame(f, bg, [], 'phế', false, { onlyForeign: true }));
+
+  assert.deepEqual(foreign.map((r) => r.newBoxes.length), [1, 1, 0]);
+  foreign.forEach((r, i) => {
+    assert.equal(r.newBoxes.length + r.skippedCashew, all[i].newBoxes.length);
+    assert.ok(r.newBoxes.every((b) => b.label === 'phế'));
+  });
+  // Chế độ hạt tốt giữ nguyên: mọi hạt đều có khung.
+  assert.ok(all.every((r) => r.skippedCashew === 0 && r.newBoxes.length === r.candidates));
+});

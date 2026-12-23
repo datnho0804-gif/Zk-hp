@@ -1,3 +1,4 @@
+import { classifyObject } from './cashewDetector';
 import type { AnnotationBox, BackgroundRoiModel, Rect, SegmentedObject } from './types';
 import { computeForegroundMask } from './backgroundModel';
 import { getBoxCorners, obbToAabb, pointInBox } from './boxOperations';
@@ -84,11 +85,14 @@ export interface AutoMarkResult {
   skippedExisting: number;
   rejectedEdge: number;
   topBottomMarked: number;
+  /** Số hạt điều được bỏ qua khi onlyForeign bật. */
+  skippedCashew: number;
 }
 
 /**
  * Đánh dấu tự động mọi hạt trên ảnh (R). Bỏ qua hạt đã có khung (tâm hạt nằm trong khung cũ
  * hoặc IoU > 0,3). Hạt chạm mép trên/dưới vẫn được đánh dấu.
+ * onlyForeign: chỉ đánh dấu vật không phải hạt điều.
  */
 export function autoMarkFrame(
   img: FrameImage,
@@ -96,12 +100,13 @@ export function autoMarkFrame(
   existingBoxes: AnnotationBox[],
   label: string,
   useObb: boolean,
-  opts: MarkingOptions = {},
+  opts: MarkingOptions & { onlyForeign?: boolean } = {},
 ): AutoMarkResult {
   const seg = segmentForMarking(img, bgModel, opts);
   const newBoxes: AnnotationBox[] = [];
   let skippedExisting = 0;
   let topBottomMarked = 0;
+  let skippedCashew = 0;
   for (const obj of seg.candidates) {
     const covered = existingBoxes.some(
       (b) =>
@@ -112,6 +117,11 @@ export function autoMarkFrame(
       skippedExisting++;
       continue;
     }
+    if (opts.onlyForeign) {
+      const kind = classifyObject(img.rgba, img.width, obj);
+      if (kind === 'cashew') skippedCashew++;
+      if (kind !== 'foreign') continue;
+    }
     if (obj.rect.y <= 1 || obj.rect.y + obj.rect.h >= img.height - 1) topBottomMarked++;
     newBoxes.push(objectToBox(obj, label, useObb, 'auto'));
   }
@@ -121,6 +131,7 @@ export function autoMarkFrame(
     skippedExisting,
     rejectedEdge: seg.rejected.filter((r) => r.rejectedReason === 'edge').length,
     topBottomMarked,
+    skippedCashew,
   };
 }
 

@@ -83,7 +83,7 @@ export const AutoMarkMenu: React.FC<AutoMarkMenuProps> = ({
       </div>
 
       <div className="space-y-1.5">
-        <div className="text-[11px] font-medium text-[#556378] dark:text-slate-400">Gán nhãn cho hạt tìm được</div>
+        <div className="text-[11px] font-medium text-[#556378] dark:text-slate-400">Đánh dấu</div>
         <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-[#f5f7fa] dark:bg-slate-800">
           <button type="button" aria-pressed={kind === 'good'} onClick={() => onChangeKind('good')} className={segBtn(kind === 'good')}>
             Hạt tốt
@@ -113,7 +113,9 @@ export const AutoMarkMenu: React.FC<AutoMarkMenuProps> = ({
           </label>
         )}
         <p className="text-[11px] leading-relaxed text-[#556378] dark:text-slate-400">
-          Mọi hạt chưa có khung đều được gán nhãn này. Hạt đã có khung giữ nguyên.
+          {kind === 'good'
+            ? 'Mọi hạt chưa có khung đều được gán nhãn này. Hạt đã có khung giữ nguyên.'
+            : 'Mọi vật không phải hạt điều đều được gán nhãn này. Hạt điều các dạng được bỏ qua. Vật đã có khung giữ nguyên.'}
         </p>
       </div>
 
