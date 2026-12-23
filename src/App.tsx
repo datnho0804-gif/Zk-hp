@@ -72,6 +72,7 @@ import {
   pickObjectInRegion,
   segmentImage,
 } from './vision/segmentation';
+import { GradePickerModal } from './components/GradePickerModal';
 import { calibrateGoodSampleModel, runAnomalyDetection } from './vision/anomalyDetector';
 import { addFeaturePoint, moveBoxClamped, rotateBox } from './vision/boxOperations';
 import { CanvasViewport } from './components/CanvasViewport';
@@ -330,6 +331,7 @@ export default function App() {
     { type: 'in' | 'out' | 'fit' | 'actual'; seq: number } | undefined
   >(undefined);
 
+  const [gradePickerOpen, setGradePickerOpen] = useState(false);
   const [goodSamplesModalOpen, setGoodSamplesModalOpen] = useState(false);
   const [exportSheetOpen, setExportSheetOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
@@ -1004,6 +1006,8 @@ export default function App() {
     },
     [activeFrame, activeSegmentation, bgModel, ignoreEdge, goodSamples],
   );
+
+  const closeGradePicker = useCallback(() => setGradePickerOpen(false), []);
 
   /** Thêm các hạt Tốt (đã lọc trùng IoU > 0,5) vào danh sách mẫu; trả về số mẫu thêm được. */
   const appendGoodCandidates = (
@@ -2910,6 +2914,7 @@ export default function App() {
               }
               onLearnAllGoodOnCurrent={handleLearnAllGoodOnCurrent}
               onAutoLearnGood={handleAutoLearnGood}
+              onOpenGradePicker={() => setGradePickerOpen(true)}
               onOpenGoodSamplesModal={() => setGoodSamplesModalOpen(true)}
               onClearGoodSamples={() => {
                 setGoodSamples([]);
@@ -3065,6 +3070,26 @@ export default function App() {
         }
         onClearAll={() => setGoodSamples([])}
         onClose={() => setGoodSamplesModalOpen(false)}
+      />
+
+      <GradePickerModal
+        open={gradePickerOpen}
+        activeFrame={activeFrame}
+        getFrames={() => framesRef.current}
+        ensureBgModel={ensureBgModel}
+        goodLabel={GOOD_LABEL}
+        ignoreEdge={ignoreEdge}
+        goodSamples={goodSamples}
+        selectedBox={selectedBox}
+        makeThumb={(f, c) => cropRegionToDataUrl(f.rgba, f.width, f.height, c.rect, 1.5)}
+        onAdd={(picks) => {
+          const nextList = [...goodSamples];
+          let added = 0;
+          for (const { frame, cand } of picks) added += appendGoodCandidates(nextList, frame, [cand]);
+          setGoodSamples(nextList);
+          setStatusMessage(`Đã thêm ${added} mẫu Tốt theo loại hạt đã chọn (tổng ${nextList.length} mẫu${added < picks.length ? `, bỏ ${picks.length - added} hạt đã có` : ''}).`);
+        }}
+        onClose={closeGradePicker}
       />
 
       <ExportSheet

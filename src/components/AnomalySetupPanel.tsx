@@ -45,6 +45,7 @@ export interface AnomalySetupPanelProps {
   onStartPickGoodSample: () => void;
   onLearnAllGoodOnCurrent: () => void;
   onAutoLearnGood: () => void;
+  onOpenGradePicker: () => void;
   onOpenGoodSamplesModal: () => void;
   onClearGoodSamples: () => void;
   onChangeDefectLabel: (label: string) => void;
@@ -82,6 +83,7 @@ export const AnomalySetupPanel: React.FC<AnomalySetupPanelProps> = ({
   onStartPickGoodSample,
   onLearnAllGoodOnCurrent,
   onAutoLearnGood,
+  onOpenGradePicker,
   onOpenGoodSamplesModal,
   onClearGoodSamples,
   onChangeDefectLabel,
@@ -281,6 +283,15 @@ export const AnomalySetupPanel: React.FC<AnomalySetupPanelProps> = ({
             <p className="text-[11px] leading-relaxed text-[#556378] dark:text-slate-400">
               Hạt nào không nằm trong khung lỗi đã gán được coi là hạt Tốt. Nên dùng các ảnh đã soát nhãn đủ.
             </p>
+            <button
+              type="button"
+              onClick={onOpenGradePicker}
+              disabled={Boolean(batchProgress?.running)}
+              className="w-full min-h-[40px] px-3 py-2 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors active:scale-[0.98] border border-[#0056b3] text-[#0056b3] dark:text-sky-400 dark:border-sky-400 hover:bg-blue-50 dark:hover:bg-slate-800 disabled:opacity-45"
+            >
+              <FolderSearch className="w-3.5 h-3.5" strokeWidth={1.75} />
+              Chọn mẫu tốt theo loại hạt (có ảnh mẫu)
+            </button>
             <button
               type="button"
               onClick={onStartPickGoodSample}
