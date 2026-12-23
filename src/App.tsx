@@ -44,6 +44,7 @@ import {
 } from 'lucide-react';
 import {
   DEFAULT_SIMULATION_PARAMS,
+  MANUFACTURER_LIMITS,
   type AiReviewItem,
   type AnnotationBox,
   type BackgroundRoiModel,
@@ -53,6 +54,7 @@ import {
   type ImageFrame,
   type Rect,
   type RgbnMode,
+  type RoiLimits,
   type SegmentedObject,
   type SimulationParams,
   type ToolMode,
@@ -242,6 +244,17 @@ function readUiPrefs() {
   }
 }
 
+/** Lấy riêng 7 giới hạn kích thước; giá trị thiếu hoặc hỏng thì theo nhà sản xuất. */
+function readRoiLimits(source: Partial<RoiLimits> | null | undefined): RoiLimits {
+  const out = { ...MANUFACTURER_LIMITS };
+  for (const key of ['minArea', 'maxArea', 'minWidth', 'minHeight', 'maxWidth', 'maxHeight'] as const) {
+    const v = source?.[key];
+    if (typeof v === 'number' && Number.isFinite(v) && v >= 0) out[key] = v;
+  }
+  if (typeof source?.keepLong === 'boolean') out.keepLong = source.keepLong;
+  return out;
+}
+
 export default function App() {
   const savedPrefs = useMemo(() => readUiPrefs(), []);
 
@@ -300,7 +313,11 @@ export default function App() {
   const batchCancelRef = useRef(false);
 
   // Simulation & SVM state
-  const [simParams, setSimParams] = useState<SimulationParams>(DEFAULT_SIMULATION_PARAMS);
+  const [simParams, setSimParams] = useState<SimulationParams>(() => ({
+    ...DEFAULT_SIMULATION_PARAMS,
+    ...readRoiLimits(savedPrefs?.roiLimits),
+  }));
+  const roiLimits = useMemo(() => readRoiLimits(simParams), [simParams]);
   const [simModalOpen, setSimModalOpen] = useState<boolean>(false);
 
   // Tools modals & Batch Undo snapshot
@@ -380,6 +397,7 @@ export default function App() {
           autoMarkKind,
           autoMarkRejectLabel: autoMarkRejectChoice,
           autoSaveLabeled,
+          roiLimits,
         }),
       );
     } catch {
@@ -394,6 +412,7 @@ export default function App() {
     autoMarkKind,
     autoMarkRejectChoice,
     autoSaveLabeled,
+    roiLimits,
   ]);
 
   const filteredFrames = useMemo(
@@ -424,8 +443,9 @@ export default function App() {
     }
     return segmentImage(activeFrame.rgba, activeFrame.width, activeFrame.height, bgModel, {
       ignoreEdge,
+      limits: roiLimits,
     });
-  }, [activeFrame, bgModel, ignoreEdge, showMaskPreview, toolMode]);
+  }, [activeFrame, bgModel, ignoreEdge, showMaskPreview, toolMode, roiLimits]);
 
   const maskPreviewRgba = useMemo(() => {
     if (!showMaskPreview || !activeSegmentation || !activeFrame) return null;
@@ -973,6 +993,7 @@ export default function App() {
         activeSegmentation ??
         segmentImage(activeFrame.rgba, activeFrame.width, activeFrame.height, bgModel, {
           ignoreEdge,
+          limits: roiLimits,
         });
       const picked = pickObjectInRegion(seg, activeFrame.rgba, activeFrame.width, activeFrame.height, region);
       if (!picked) {
@@ -1009,7 +1030,7 @@ export default function App() {
         `Đã học mẫu Tốt #${goodSamples.length + 1} (chỉ dùng để học, không xuất nhãn).`,
       );
     },
-    [activeFrame, activeSegmentation, bgModel, ignoreEdge, goodSamples],
+    [activeFrame, activeSegmentation, bgModel, ignoreEdge, goodSamples, roiLimits],
   );
 
   const closeGradePicker = useCallback(() => setGradePickerOpen(false), []);
@@ -1047,7 +1068,7 @@ export default function App() {
       setStatusMessage('Chưa học được nền băng tải. Hãy bấm "Tự học" ở Bước 1 hoặc vẽ Khung Nền.');
       return;
     }
-    const cands = pickGoodSampleCandidates(activeFrame as ImageFrame & { rgba: Uint8ClampedArray }, model, activeFrame.boxes, GOOD_LABEL, { ignoreEdge });
+    const cands = pickGoodSampleCandidates(activeFrame as ImageFrame & { rgba: Uint8ClampedArray }, model, activeFrame.boxes, GOOD_LABEL, { ignoreEdge, limits: roiLimits });
     const nextList = [...goodSamples];
     const added = appendGoodCandidates(nextList, activeFrame as ImageFrame & { rgba: Uint8ClampedArray }, cands);
     setGoodSamples(nextList);
@@ -1056,7 +1077,7 @@ export default function App() {
         ? `Đã học thêm ${added} mẫu Tốt từ ${activeFrame.name} (tổng ${nextList.length} mẫu, đã bỏ hạt trong khung lỗi).`
         : `Không có hạt Tốt mới trên ${activeFrame.name} (đã có trong bộ mẫu hoặc nằm trong khung lỗi).`,
     );
-  }, [activeFrame, ensureBgModel, ignoreEdge, goodSamples]);
+  }, [activeFrame, ensureBgModel, ignoreEdge, goodSamples, roiLimits]);
 
   // Học mẫu Tốt từ nhiều ảnh đã gán nhãn: người dùng chỉ đóng khung tạp chất, nên hạt ngoài khung là hạt Tốt.
   const handleAutoLearnGood = useCallback(async () => {
@@ -1080,7 +1101,7 @@ export default function App() {
       const f = chosen[i];
       setBatchProgress({ running: true, current: i + 1, total: chosen.length, fileName: f.name });
       await new Promise((r) => setTimeout(r, 30));
-      const cands = pickGoodSampleCandidates(f, model, f.boxes, GOOD_LABEL, { ignoreEdge });
+      const cands = pickGoodSampleCandidates(f, model, f.boxes, GOOD_LABEL, { ignoreEdge, limits: roiLimits });
       added += appendGoodCandidates(nextList, f, cands, Math.min(perImage, MAX_SAMPLES - added));
       if (added >= MAX_SAMPLES) break;
     }
@@ -1095,7 +1116,7 @@ export default function App() {
         ? `Đã học ${added} mẫu Tốt ${note}, tổng ${nextList.length} mẫu. Giờ có thể bấm "Phát hiện".`
         : 'Không tìm thấy hạt Tốt mới để học.',
     );
-  }, [ensureBgModel, goodSamples, ignoreEdge]);
+  }, [ensureBgModel, goodSamples, ignoreEdge, roiLimits]);
 
   // Step 3: Anomaly Detection
   const handleDetectCurrent = useCallback(() => {
@@ -1280,6 +1301,7 @@ export default function App() {
         activeSegmentation ??
         segmentImage(activeFrame.rgba, activeFrame.width, activeFrame.height, bgModel, {
           ignoreEdge,
+          limits: roiLimits,
         });
       const hit = pickObjectInRegion(seg, activeFrame.rgba, activeFrame.width, activeFrame.height, {
         x,
@@ -1311,7 +1333,7 @@ export default function App() {
         `Nhấp tạo khung (Q) thành công cho vật tại (${Math.round(hit.centroid.x)}, ${Math.round(hit.centroid.y)}).`,
       );
     },
-    [activeFrame, activeSegmentation, bgModel, ignoreEdge, useDefaultLabel, defaultLabel, useObb, updateFrame],
+    [activeFrame, activeSegmentation, bgModel, ignoreEdge, useDefaultLabel, defaultLabel, useObb, updateFrame, roiLimits],
   );
 
   const handleAddFeaturePoint = useCallback(
@@ -1370,6 +1392,7 @@ export default function App() {
       if (!activeFrame || !activeFrame.rgba) return;
       const seg = segmentImage(activeFrame.rgba, activeFrame.width, activeFrame.height, bgModel, {
         ignoreEdge: false,
+        limits: roiLimits,
       });
       const obj = pickObjectInRegion(
         seg,
@@ -1407,7 +1430,7 @@ export default function App() {
       if (selectedBoxId === box.id) setSelectedBoxId(null);
       setStatusMessage('Đã học mẫu báo nhầm làm Mẫu Tốt và xóa khung khỏi ảnh.');
     },
-    [activeFrame, bgModel, updateFrame, selectedBoxId],
+    [activeFrame, bgModel, updateFrame, selectedBoxId, roiLimits],
   );
 
   // Batch edit with Undo
@@ -1541,7 +1564,7 @@ export default function App() {
       activeFrame.boxes,
       autoMarkLabel,
       useObb,
-      { ignoreEdge, onlyForeign: autoMarkKind === 'reject' },
+      { ignoreEdge, limits: roiLimits, onlyForeign: autoMarkKind === 'reject' },
     );
     if (res.newBoxes.length > 0) {
       updateFrame(
@@ -1556,7 +1579,7 @@ export default function App() {
         (autoMarkKind === 'reject' ? ` · bỏ qua ${res.skippedCashew} hạt điều` : '') +
         ` · ${res.topBottomMarked} hạt chạm mép trên/dưới · bỏ ${res.skippedExisting} hạt đã có khung, ${res.rejectedEdge} vật chạm mép bên.`,
     );
-  }, [activeFrame, bgModel, ensureBgModel, ensureGoodClass, autoMarkKind, autoMarkLabel, useObb, ignoreEdge, updateFrame]);
+  }, [activeFrame, bgModel, ensureBgModel, ensureGoodClass, autoMarkKind, autoMarkLabel, useObb, ignoreEdge, updateFrame, roiLimits]);
 
   const handleAutoMarkAll = useCallback(async () => {
     const list = framesRef.current.filter((f) => f.rgba);
@@ -1582,7 +1605,7 @@ export default function App() {
         current.boxes,
         autoMarkLabel,
         useObb,
-        { ignoreEdge, onlyForeign: autoMarkKind === 'reject' },
+        { ignoreEdge, limits: roiLimits, onlyForeign: autoMarkKind === 'reject' },
       );
       skippedCashew += res.skippedCashew;
       if (res.newBoxes.length > 0) {
@@ -1602,7 +1625,7 @@ export default function App() {
         (autoMarkKind === 'reject' ? `, bỏ qua ${skippedCashew} hạt điều` : '') +
         '. Ctrl+Z để hoàn tác.',
     );
-  }, [bgModel, ensureBgModel, ensureGoodClass, pushUndo, autoMarkKind, autoMarkLabel, useObb, ignoreEdge, updateFrame]);
+  }, [bgModel, ensureBgModel, ensureGoodClass, pushUndo, autoMarkKind, autoMarkLabel, useObb, ignoreEdge, updateFrame, roiLimits]);
 
   const handleSplitCurrent = useCallback(() => {
     if (!activeFrame || !activeFrame.rgba) return;
@@ -1615,6 +1638,7 @@ export default function App() {
       { rgba: activeFrame.rgba, width: activeFrame.width, height: activeFrame.height },
       model,
       activeFrame.boxes,
+      { limits: roiLimits },
     );
     if (res.splitBoxes > 0) {
       updateFrame(
@@ -1629,7 +1653,7 @@ export default function App() {
         ? `Tách khung (S): ${res.splitBoxes} khung ôm nhiều hạt → ${res.createdBoxes} khung riêng. Ctrl+Z để hoàn tác.`
         : 'Không có khung nào ôm từ 2 hạt trở lên trên ảnh này.',
     );
-  }, [activeFrame, ensureBgModel, updateFrame]);
+  }, [activeFrame, ensureBgModel, updateFrame, roiLimits]);
 
   /** Sao lưu nhãn ra thư mục PC (nếu đã nối thư mục) trước thao tác hàng loạt. */
   const backupBeforeBatch = useCallback(async (): Promise<string> => {
@@ -1687,6 +1711,7 @@ export default function App() {
         { rgba: f.rgba as Uint8ClampedArray, width: f.width, height: f.height },
         model,
         current.boxes,
+        { limits: roiLimits },
       );
       if (res.splitBoxes > 0) {
         split += res.splitBoxes;
@@ -1698,7 +1723,7 @@ export default function App() {
     setStatusMessage(
       `Tách khung toàn bộ ảnh: ${split} khung ôm nhiều hạt → ${created} khung riêng · ${backupNote}.`,
     );
-  }, [diskWs, pcDirHandle, backupBeforeBatch, ensureBgModel, pushUndo, updateFrame]);
+  }, [diskWs, pcDirHandle, backupBeforeBatch, ensureBgModel, pushUndo, updateFrame, roiLimits]);
 
   const deleteBoxesOnActive = useCallback(
     (ids: string[], label: string) => {

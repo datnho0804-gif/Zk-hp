@@ -10,7 +10,7 @@ import {
   splitMultiSeedBoxes,
 } from './autoMark';
 import { parseBackgroundRoiIni, serializeBackgroundRoiIni } from './importAnnotations';
-import type { AnnotationBox } from './types';
+import { MANUFACTURER_LIMITS, type AnnotationBox } from './types';
 
 const rand = () => 0.5;
 
@@ -103,4 +103,31 @@ test('Hạt phế: chỉ đánh dấu tạp chất, hạt điều được bỏ 
   });
   // Chế độ hạt tốt giữ nguyên: mọi hạt đều có khung.
   assert.ok(all.every((r) => r.skippedCashew === 0 && r.newBoxes.length === r.candidates));
+});
+
+test('Vật dài cong chỉ có một khung; bỏ "Vật dài chỉ một khung" thì cắt theo Cao tối đa', () => {
+  const f = generateSyntheticX600Frame('frame1');
+  // Sợi dây xanh lá cong hình cung, cao khoảng 300 px, hai đầu dày 23 px, thon còn 12 px ở giữa.
+  const img = { rgba: new Uint8ClampedArray(f.width * f.height * 4), width: f.width, height: f.height };
+  for (let i = 0; i < img.rgba.length; i += 4) img.rgba.set([30, 60, 145, 255], i);
+  for (let t = 0; t <= 1; t += 0.001) {
+    const cy = 50 + 300 * t, cx = 700 - 90 * Math.sin(Math.PI * t), r = 11.5 - 5.5 * Math.sin(Math.PI * t) + 0.8 * Math.sin(40 * t);
+    for (let y = Math.floor(cy - r); y <= cy + r; y++) for (let x = Math.floor(cx - r); x <= cx + r; x++) {
+      if ((x - cx) ** 2 + (y - cy) ** 2 <= r * r) img.rgba.set([20, 110, 50, 255], (y * img.width + x) * 4);
+    }
+  }
+  const belt = autoLearnBackgroundModel([img]);
+  const one = autoMarkFrame(img, belt, [], 'phế', false).newBoxes;
+  assert.equal(one.length, 1);
+  assert.ok(one[0].rect.h > 300);
+
+  const cut = autoMarkFrame(img, belt, [], 'phế', false, { limits: { keepLong: false } }).newBoxes;
+  assert.equal(cut.length, 2);
+  assert.ok(cut.every((b) => b.rect.h <= 160));
+});
+
+test('Giới hạn mặc định theo nhà sản xuất: DT 250-100000, mép 10 px, tối đa 1024×160', () => {
+  assert.deepEqual(MANUFACTURER_LIMITS, {
+    minArea: 250, maxArea: 100000, minWidth: 10, minHeight: 10, maxWidth: 1024, maxHeight: 160, keepLong: true,
+  });
 });

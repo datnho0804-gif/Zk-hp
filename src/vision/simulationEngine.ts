@@ -96,8 +96,7 @@ export function runColorShapeSimulation(
   const effectiveBg = params.useBgRoi ? bgModel : null;
   const seg = segmentImage(rgba, width, height, effectiveBg, {
     ignoreEdge: true,
-    minArea: params.minArea,
-    maxArea: params.maxArea,
+    limits: params,
   });
 
   const overlayRgba = new Uint8ClampedArray(width * height * 4);
@@ -105,8 +104,6 @@ export function runColorShapeSimulation(
   let badPixelCount = 0;
 
   for (const obj of seg.candidates) {
-    if (obj.rect.w < params.minWidth || obj.rect.h < params.minHeight) continue;
-
     let objBadPx = 0;
     const reasons: string[] = [];
 

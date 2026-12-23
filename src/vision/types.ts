@@ -168,15 +168,36 @@ export interface AiReviewItem {
   selected: boolean;
 }
 
-export interface SimulationParams {
+/** Giới hạn kích thước vật thể, cùng nghĩa với màn hình "Limit Roi Size" của nhà sản xuất X600. */
+export interface RoiLimits {
+  minArea: number;
+  maxArea: number;
+  /** Bề rộng nhỏ nhất của vật chạm mép trái/phải ảnh. */
+  minWidth: number;
+  /** Bề cao nhỏ nhất của vật chạm mép trên/dưới ảnh. */
+  minHeight: number;
+  maxWidth: number;
+  maxHeight: number;
+  /** true: vật vượt Rộng/Cao tối đa vẫn giữ một khung. false: cắt khung theo hai giới hạn đó. */
+  keepLong: boolean;
+}
+
+/** Thông số mặc định của nhà sản xuất. Riêng keepLong là lựa chọn của phần mềm này. */
+export const MANUFACTURER_LIMITS: RoiLimits = {
+  minArea: 250,
+  maxArea: 100000,
+  minWidth: 10,
+  minHeight: 10,
+  maxWidth: 1024,
+  maxHeight: 160,
+  keepLong: true,
+};
+
+export interface SimulationParams extends RoiLimits {
   useBgRoi: boolean;
   bgThreshold: number;
   morphMode: 'none' | 'open' | 'close' | 'dilate' | 'erode';
   morphRadius: number;
-  minArea: number;
-  maxArea: number;
-  minWidth: number;
-  minHeight: number;
   // Color rules
   grayEnabled: boolean;
   graySelectDark: boolean;
@@ -208,10 +229,7 @@ export const DEFAULT_SIMULATION_PARAMS: SimulationParams = {
   bgThreshold: 35,
   morphMode: 'none',
   morphRadius: 1,
-  minArea: 220,
-  maxArea: 16000,
-  minWidth: 8,
-  minHeight: 8,
+  ...MANUFACTURER_LIMITS,
   grayEnabled: true,
   graySelectDark: true,
   grayThreshold: 95,

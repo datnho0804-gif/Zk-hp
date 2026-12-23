@@ -10,10 +10,12 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { MANUFACTURER_LIMITS } from '../vision/types';
 import type {
   AnnotationBox,
   BackgroundRoiModel,
   ImageFrame,
+  RoiLimits,
   SimulationParams,
 } from '../vision/types';
 import {
@@ -36,6 +38,15 @@ export interface SimulationModalProps {
 }
 
 type SimTab = 'bgMorph' | 'colorShape' | 'svm';
+
+const ROI_FIELDS: { key: Exclude<keyof RoiLimits, 'keepLong'>; label: string }[] = [
+  { key: 'minArea', label: 'DT tối thiểu (px²)' },
+  { key: 'maxArea', label: 'DT tối đa (px²)' },
+  { key: 'minWidth', label: 'Rộng tối thiểu ở mép trái/phải (px)' },
+  { key: 'minHeight', label: 'Cao tối thiểu ở mép trên/dưới (px)' },
+  { key: 'maxWidth', label: 'Rộng tối đa (px)' },
+  { key: 'maxHeight', label: 'Cao tối đa (px)' },
+];
 
 export const SimulationModal: React.FC<SimulationModalProps> = ({
   open,
@@ -418,63 +429,56 @@ export const SimulationModal: React.FC<SimulationModalProps> = ({
                 </div>
 
                 <div className="space-y-2 pt-3 border-t border-slate-100 dark:border-slate-800">
-                  <div className="font-semibold text-[#0f172a] dark:text-slate-100">
-                    Giới hạn kích thước vật thể (ROI)
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="font-semibold text-[#0f172a] dark:text-slate-100">
+                      Giới hạn kích thước vật thể (ROI)
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onChangeParams({ ...params, ...MANUFACTURER_LIMITS })}
+                      className="shrink-0 min-h-[30px] px-2 rounded-md border border-slate-200 dark:border-slate-700 text-[11px] font-medium text-[#0056b3] dark:text-sky-400 hover:bg-slate-50 dark:hover:bg-slate-800"
+                    >
+                      Thông số nhà sản xuất
+                    </button>
                   </div>
                   <div className="grid grid-cols-2 gap-2">
-                    <label className="space-y-1">
-                      <span className="text-[11px] text-[#556378] dark:text-slate-400">
-                        DT tối thiểu (px²)
-                      </span>
-                      <input
-                        type="number"
-                        value={params.minArea}
-                        onChange={(e) =>
-                          onChangeParams({ ...params, minArea: Number(e.target.value) || 0 })
-                        }
-                        className="w-full h-8 px-2 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono tabular-nums"
-                      />
-                    </label>
-                    <label className="space-y-1">
-                      <span className="text-[11px] text-[#556378] dark:text-slate-400">
-                        DT tối đa (px²)
-                      </span>
-                      <input
-                        type="number"
-                        value={params.maxArea}
-                        onChange={(e) =>
-                          onChangeParams({ ...params, maxArea: Number(e.target.value) || 16000 })
-                        }
-                        className="w-full h-8 px-2 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono tabular-nums"
-                      />
-                    </label>
-                    <label className="space-y-1">
-                      <span className="text-[11px] text-[#556378] dark:text-slate-400">
-                        Rộng tối thiểu (px)
-                      </span>
-                      <input
-                        type="number"
-                        value={params.minWidth}
-                        onChange={(e) =>
-                          onChangeParams({ ...params, minWidth: Number(e.target.value) || 4 })
-                        }
-                        className="w-full h-8 px-2 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono tabular-nums"
-                      />
-                    </label>
-                    <label className="space-y-1">
-                      <span className="text-[11px] text-[#556378] dark:text-slate-400">
-                        Cao tối thiểu (px)
-                      </span>
-                      <input
-                        type="number"
-                        value={params.minHeight}
-                        onChange={(e) =>
-                          onChangeParams({ ...params, minHeight: Number(e.target.value) || 4 })
-                        }
-                        className="w-full h-8 px-2 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono tabular-nums"
-                      />
-                    </label>
+                    {ROI_FIELDS.map(({ key, label }) => (
+                      <label key={key} className="flex flex-col justify-between gap-1">
+                        <span className="text-[11px] text-[#556378] dark:text-slate-400">{label}</span>
+                        <input
+                          type="number"
+                          min={0}
+                          value={params[key]}
+                          onChange={(e) =>
+                            onChangeParams({ ...params, [key]: Number(e.target.value) || 0 })
+                          }
+                          onBlur={() => {
+                            if (key.startsWith('max') && params[key] <= 0) {
+                              onChangeParams({ ...params, [key]: MANUFACTURER_LIMITS[key] });
+                            }
+                          }}
+                          className="w-full h-8 px-2 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono tabular-nums"
+                        />
+                      </label>
+                    ))}
                   </div>
+                  <label className="flex items-start gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={params.keepLong}
+                      onChange={(e) => onChangeParams({ ...params, keepLong: e.target.checked })}
+                      className="mt-0.5 rounded accent-[#0056b3]"
+                    />
+                    <span>
+                      Vật dài chỉ một khung
+                      <span className="block text-[11px] text-[#556378] dark:text-slate-400">
+                        Bỏ chọn thì vật vượt Rộng/Cao tối đa bị cắt thành nhiều khung.
+                      </span>
+                    </span>
+                  </label>
+                  <p className="text-[11px] text-[#556378] dark:text-slate-400">
+                    Các giới hạn này cũng dùng cho Đánh dấu tự động và Tách.
+                  </p>
                 </div>
 
                 <button
