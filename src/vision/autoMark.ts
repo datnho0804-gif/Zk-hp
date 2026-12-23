@@ -1,5 +1,6 @@
 import { classifyObject } from './cashewDetector';
-import type { AnnotationBox, BackgroundRoiModel, Rect, SegmentedObject } from './types';
+import { MANUFACTURER_LIMITS } from './types';
+import type { AnnotationBox, BackgroundRoiModel, Rect, RoiLimits, SegmentedObject } from './types';
 import { computeForegroundMask } from './backgroundModel';
 import { getBoxCorners, obbToAabb, pointInBox } from './boxOperations';
 import { computeIoU, segmentImage, type EdgeMode, type SegmentationOutput } from './segmentation';
@@ -18,16 +19,8 @@ export interface FrameImage {
 export interface MarkingOptions {
   ignoreEdge?: boolean;
   edgeMode?: EdgeMode;
-  minArea?: number;
-  maxArea?: number;
+  limits?: Partial<RoiLimits>;
 }
-
-/**
- * Diện tích nhỏ nhất (px) của một hạt khi đánh dấu tự động. Thử trên 25 ảnh X600 thật:
- * tạp chất nhỏ nhất người dùng gán nhãn cỡ 18×19 px; ngưỡng 120 bắt đủ 123/123 khung đã gán,
- * ngưỡng 220 cũ bỏ sót 2.
- */
-export const AUTO_MARK_MIN_AREA = 120;
 
 let idCounter = 0;
 function newId(prefix: string): string {
@@ -54,8 +47,7 @@ export function segmentForMarking(
   const base = {
     ignoreEdge: opts.ignoreEdge ?? true,
     edgeMode: opts.edgeMode ?? 'sides',
-    minArea: opts.minArea ?? AUTO_MARK_MIN_AREA,
-    maxArea: opts.maxArea,
+    limits: opts.limits,
   } as const;
   const first = segmentImage(img.rgba, img.width, img.height, bgModel, base);
   const typicalArea = estimateTypicalArea(first);
@@ -156,7 +148,7 @@ export function splitMultiSeedBoxes(
   if (boxes.length === 0) return { boxes, splitBoxes: 0, createdBoxes: 0 };
   // Không bỏ vật chạm mép ở đây: khung người dùng đã vẽ thì vẫn tách được.
   const seg = segmentForMarking(img, bgModel, { ...opts, ignoreEdge: false });
-  const minArea = opts.minArea ?? AUTO_MARK_MIN_AREA;
+  const minArea = opts.limits?.minArea ?? MANUFACTURER_LIMITS.minArea;
   const objs = seg.objects.filter((o) => o.area >= minArea);
   const out: AnnotationBox[] = [];
   let splitBoxes = 0;

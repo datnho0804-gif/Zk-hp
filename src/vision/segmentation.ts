@@ -1,9 +1,11 @@
+import { MANUFACTURER_LIMITS } from './types';
 import type {
   BackgroundRoiModel,
   FeatureVector,
   ObbPolygon,
   Point2D,
   Rect,
+  RoiLimits,
   SegmentedObject,
 } from './types';
 import { computeForegroundMask } from './backgroundModel';
@@ -103,9 +105,19 @@ function fillInternalHoles(
   return comp.pixels;
 }
 
+/** Đỉnh thấp hơn tỉ lệ này so với chỗ dày nhất thì không tính là một hạt riêng. */
+const MIN_PEAK_SHARE = 0.62;
+/** Chỗ hẹp nhất giữa hai đỉnh phải dưới tỉ lệ này so với đỉnh thấp hơn thì mới là hai hạt dính nhau. */
+const NECK_RATIO = 0.86;
+/** Vật dài mảnh (dây, rễ, que): dài hơn chỗ dày nhất từ số lần này trở lên, bề ngang tự nhiên không đều. */
+const SLENDER = 3;
+/** Với vật dài mảnh, chỉ tách khi eo thắt hẳn lại, để mỗi vật chỉ có một khung. */
+const SLENDER_NECK_RATIO = 0.55;
+/** Phần tách ra dài mảnh từ mức này trở lên được coi là một đoạn của sợi. */
+const SLENDER_PART = 2.5;
+
 /**
- * Separates touching seeds using exact Euclidean distance transform + h-maxima local peaks
- * + nearest-peak watershed assignment.
+ * Separates touching seeds using exact Euclidean distance transform + watershed flooding.
  */
 function splitTouchingComponent(
   pixels: number[],
@@ -168,92 +180,66 @@ function splitTouchingComponent(
     }
   }
 
-  // Find local peaks (radius 5) with distance >= 62% of maxDist
-  const peakMinDist = Math.max(6.5, maxDist * 0.62);
-  const rawPeaks: { x: number; y: number; d: number }[] = [];
-  for (let y = 2; y < bh - 2; y++) {
-    for (let x = 2; x < bw - 2; x++) {
-      const d = dist[y * bw + x];
-      if (d < peakMinDist) continue;
-      let isPeak = true;
-      for (let oy = -5; oy <= 5 && isPeak; oy++) {
-        for (let ox = -5; ox <= 5; ox++) {
-          if (ox === 0 && oy === 0) continue;
-          const nx = x + ox;
-          const ny = y + oy;
-          if (nx >= 0 && nx < bw && ny >= 0 && ny < bh) {
-            if (dist[ny * bw + nx] > d + 0.001) {
-              isPeak = false;
-              break;
-            }
-          }
-        }
-      }
-      if (isPeak) rawPeaks.push({ x, y, d });
+  // Ngập nước theo khoảng cách giảm dần: mỗi đỉnh mở một vùng. Khi hai vùng gặp nhau, độ rộng tại chỗ
+  // gặp cho biết đó là eo thắt giữa hai hạt hay chỉ là thân của cùng một vật. Đi theo thân vật nên vật cong
+  // (dây, rễ, que) không bị cắt như khi đo eo trên đường thẳng nối hai đỉnh.
+  const peakMinDist = Math.max(6.5, maxDist * MIN_PEAK_SHARE);
+  const neckRatio = pixels.length / (4 * maxDist * maxDist) >= SLENDER ? SLENDER_NECK_RATIO : NECK_RATIO;
+  const order: number[] = [];
+  for (let i = 0; i < dist.length; i++) if (dist[i] > 0) order.push(i);
+  order.sort((a, b) => dist[b] - dist[a]);
+
+  const around = [-1, 1, -bw, bw, -bw - 1, -bw + 1, bw - 1, bw + 1];
+  const label = new Int32Array(bw * bh).fill(-1);
+  const parent: number[] = [];
+  const peak: number[] = [];
+  const find = (k: number): number => {
+    while (parent[k] !== k) k = parent[k] = parent[parent[k]];
+    return k;
+  };
+  const contacts: [number, number][] = [];
+  for (const i of order) {
+    // Điểm thuộc về vùng của láng giềng nằm sâu nhất trong vật, để viền hạt này không lấn sang hạt kia.
+    let up = -1;
+    for (const d of around) if (label[i + d] >= 0 && (up < 0 || dist[i + d] > dist[up])) up = i + d;
+    if (up < 0) {
+      label[i] = parent.length;
+      parent.push(label[i]);
+      peak.push(i);
+      continue;
+    }
+    label[i] = label[up];
+    for (const d of around) {
+      if (label[i + d] < 0) continue;
+      const own = find(label[i]), other = find(label[i + d]);
+      if (other === own) continue;
+      const [high, low] = dist[peak[own]] >= dist[peak[other]] ? [own, other] : [other, own];
+      const lowD = dist[peak[low]];
+      const dx = (peak[high] % bw) - (peak[low] % bw);
+      const dy = Math.floor(peak[high] / bw) - Math.floor(peak[low] / bw);
+      if (lowD < peakMinDist || dist[i] > lowD * neckRatio || dx * dx + dy * dy < 18 * 18) parent[low] = high;
+      else contacts.push([low, high]);
     }
   }
 
-  // Merge peaks closer than 16px (h-maxima suppression)
-  rawPeaks.sort((a, b) => b.d - a.d);
-  const peaks: { x: number; y: number; d: number }[] = [];
-  for (const p of rawPeaks) {
-    const tooClose = peaks.some((q) => (p.x - q.x) ** 2 + (p.y - q.y) ** 2 < 18 * 18);
-    if (!tooClose) peaks.push(p);
+  // Hai phần cùng dài mảnh nối nhau là một sợi có chỗ thon ở giữa, không phải hai hạt dính nhau.
+  const area = new Map<number, number>();
+  for (const i of order) area.set(find(label[i]), (area.get(find(label[i])) ?? 0) + 1);
+  const slender = (k: number) => (area.get(k) ?? 0) / (4 * dist[peak[k]] ** 2) >= SLENDER_PART;
+  const slenderPart = new Map([...area.keys()].map((k) => [k, slender(k)]));
+  for (const [a, b] of contacts) {
+    const ra = find(a), rb = find(b);
+    if (ra !== rb && slenderPart.get(ra) && slenderPart.get(rb)) parent[ra] = rb;
   }
 
-  if (peaks.length < 2) {
-    return [pixels];
+  const groups = new Map<number, number[]>();
+  for (const p of pixels) {
+    const k = find(label[(Math.floor(p / width) - minY + 1) * bw + (p % width) - minX + 1]);
+    const g = groups.get(k);
+    if (g) g.push(p);
+    else groups.set(k, [p]);
   }
-
-  // Verify there is a true valley neck between top 2 peaks (otherwise it's just a long single seed)
-  const validPeaks: { x: number; y: number; d: number }[] = [peaks[0]];
-  for (let i = 1; i < peaks.length; i++) {
-    const cand = peaks[i];
-    let hasNeck = true;
-    for (const kept of validPeaks) {
-      let minLineDist = 1e9;
-      const steps = 16;
-      for (let s = 1; s < steps; s++) {
-        const t = s / steps;
-        const lx = Math.round(kept.x + (cand.x - kept.x) * t);
-        const ly = Math.round(kept.y + (cand.y - kept.y) * t);
-        const ld = dist[ly * bw + lx];
-        if (ld < minLineDist) minLineDist = ld;
-      }
-      const refPeak = Math.min(kept.d, cand.d);
-      if (minLineDist > refPeak * 0.86) {
-        hasNeck = false;
-        break;
-      }
-    }
-    if (hasNeck) validPeaks.push(cand);
-  }
-
-  if (validPeaks.length < 2) {
-    return [pixels];
-  }
-
-  // Watershed assignment by nearest peak
-  const groups: number[][] = validPeaks.map(() => []);
-  for (let i = 0; i < pixels.length; i++) {
-    const p = pixels[i];
-    const x = (p % width) - minX + 1;
-    const y = Math.floor(p / width) - minY + 1;
-    let bestIdx = 0;
-    let bestD2 = 1e9;
-    for (let k = 0; k < validPeaks.length; k++) {
-      const dx = x - validPeaks[k].x;
-      const dy = y - validPeaks[k].y;
-      const d2 = dx * dx + dy * dy;
-      if (d2 < bestD2) {
-        bestD2 = d2;
-        bestIdx = k;
-      }
-    }
-    groups[bestIdx].push(p);
-  }
-
-  return groups.filter((g) => g.length > 0);
+  return [...groups.values()];
 }
 
 export function buildSegmentedObject(
@@ -512,9 +498,26 @@ export function buildBlockedColumns(width: number, bgModel: BackgroundRoiModel |
 export interface SegmentationOptions {
   edgeMode?: EdgeMode;
   ignoreEdge?: boolean;
-  minArea?: number;
-  maxArea?: number;
+  /** Giới hạn kích thước; phần không nêu lấy theo nhà sản xuất. */
+  limits?: Partial<RoiLimits>;
   typicalArea?: number;
+}
+
+/** Cắt vật vượt Rộng/Cao tối đa thành các đoạn không vượt giới hạn, tính từ góc trên bên trái của vật. */
+function cutToMaxSize(pixels: number[], width: number, maxWidth: number, maxHeight: number): number[][] {
+  let minX = Infinity, minY = Infinity;
+  for (const p of pixels) {
+    minX = Math.min(minX, p % width);
+    minY = Math.min(minY, Math.floor(p / width));
+  }
+  const pieces = new Map<string, number[]>();
+  for (const p of pixels) {
+    const key = `${Math.floor(((p % width) - minX) / maxWidth)},${Math.floor((Math.floor(p / width) - minY) / maxHeight)}`;
+    const piece = pieces.get(key);
+    if (piece) piece.push(p);
+    else pieces.set(key, [p]);
+  }
+  return [...pieces.values()];
 }
 
 export interface SegmentationOutput {
@@ -542,8 +545,8 @@ export function segmentImage(
   options: SegmentationOptions = {},
 ): SegmentationOutput {
   const ignoreEdge = options.ignoreEdge ?? true;
-  const minArea = options.minArea ?? 220;
-  const maxArea = options.maxArea ?? 16000;
+  const limits = { ...MANUFACTURER_LIMITS, ...options.limits };
+  const { minArea, maxArea } = limits;
   const typicalArea = options.typicalArea ?? 1120;
   const edgeMode: EdgeMode = options.edgeMode ?? 'sides';
   const blockedCols =
@@ -665,22 +668,29 @@ export function segmentImage(
           )
         : [filledPixels];
 
-    for (const group of splitGroups) {
-      objects.push(
-        buildSegmentedObject(
-          nextId++,
-          group,
-          rgba,
-          width,
-          height,
-          bgGrayMean,
-          ignoreEdge,
-          minArea,
-          maxArea,
-          blockedCols,
-          edgeMode,
-        ),
+    const groups = limits.keepLong
+      ? splitGroups
+      : splitGroups.flatMap((g) => cutToMaxSize(g, width, Math.max(1, limits.maxWidth), Math.max(1, limits.maxHeight)));
+
+    for (const group of groups) {
+      const obj = buildSegmentedObject(
+        nextId++,
+        group,
+        rgba,
+        width,
+        height,
+        bgGrayMean,
+        ignoreEdge,
+        minArea,
+        maxArea,
+        blockedCols,
+        edgeMode,
       );
+      const { x, y, w, h } = obj.rect;
+      const thinAtSide = (x === 0 || x + w === width) && w < limits.minWidth;
+      const thinAtTop = (y === 0 || y + h === height) && h < limits.minHeight;
+      if (!obj.rejectedReason && (thinAtSide || thinAtTop)) obj.rejectedReason = 'small';
+      objects.push(obj);
     }
   }
 
