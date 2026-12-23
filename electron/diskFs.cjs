@@ -5,6 +5,8 @@
 // - Tìm nhãn: thư mục nhãn riêng → (đa cấp) ../label cạnh image/, ./label → cạnh ảnh.
 // - Lưu nhãn: thư mục nhãn riêng → (đa cấp, ảnh trong image/) ../label → cạnh ảnh. Ghi qua tệp tạm.
 // - Sao lưu trước thao tác hàng loạt: chép tệp nhãn đang có vào <userData>/label-backups/<ngày giờ>.
+// - Sao lưu trước khi ghi đè (Ctrl+S, Tự lưu, khi thoát): bản nhãn cũ của mỗi tệp được chép MỘT lần mỗi phiên
+//   vào <userData>/label-backups/<ngày giờ> truoc-khi-luu, nên Tự lưu chạy liên tục cũng không sinh nhiều bản sao.
 
 const fs = require('fs');
 const path = require('path');
@@ -124,6 +126,7 @@ function readLines(file) {
 
 function openDir({ imageDir, labelDir = null, multilevel = false } = {}) {
   dirListingCache.clear();
+  resetSaveBackupSession();
   if (!imageDir || !isDir(String(imageDir))) {
     throw new Error(`Thư mục ảnh không tồn tại: ${String(imageDir || '')}`);
   }
@@ -201,13 +204,57 @@ function labelTargetDir(imagePath, labelDir, multilevel) {
   return parent;
 }
 
-function saveLabel({ imagePath, labelDir = null, multilevel = false, extension = '.xml', content, classes, format } = {}) {
+// Phiên sao lưu trước khi ghi đè: một thư mục cho mỗi lần mở thư mục ảnh, mỗi tệp nhãn chép một lần.
+let saveBackup = { dir: null, done: new Set(), subdirs: new Map() };
+function resetSaveBackupSession() {
+  saveBackup = { dir: null, done: new Set(), subdirs: new Map() };
+}
+
+/**
+ * Chép bản nhãn đang có trên đĩa trước khi ghi đè lần đầu trong phiên. Bỏ qua khi tệp chưa có
+ * hoặc nội dung không đổi. Trả về đường dẫn bản sao (hoặc null).
+ */
+function backupBeforeOverwrite(targetPath, newContent, backupRoot) {
+  if (!backupRoot) return null;
+  const key = path.resolve(targetPath).toLowerCase();
+  if (saveBackup.done.has(key)) return null;
+  let old;
+  try {
+    old = fs.readFileSync(targetPath, 'utf-8');
+  } catch {
+    // Chưa có tệp nhãn: không có gì để sao lưu. Lần ghi sau trong phiên là bản app tự ghi, không cần chép.
+    saveBackup.done.add(key);
+    return null;
+  }
+  if (old === newContent) return null;
+  if (!saveBackup.dir) saveBackup.dir = path.join(backupRoot, `${backupStamp()} truoc-khi-luu`);
+  const srcDir = path.dirname(targetPath);
+  let sub = saveBackup.subdirs.get(srcDir.toLowerCase());
+  if (sub === undefined) {
+    // Thư mục nhãn đầu tiên nằm ngay trong bản sao lưu; thư mục khác (quét đa cấp) vào 2\, 3\…
+    sub = saveBackup.subdirs.size === 0 ? '' : String(saveBackup.subdirs.size + 1);
+    saveBackup.subdirs.set(srcDir.toLowerCase(), sub);
+    const dir = path.join(saveBackup.dir, sub);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, '_thu-muc-goc.txt'), srcDir, 'utf-8');
+  }
+  const dest = path.join(saveBackup.dir, sub, path.basename(targetPath));
+  fs.writeFileSync(dest, old, 'utf-8');
+  saveBackup.done.add(key);
+  return dest;
+}
+
+function saveLabel(
+  { imagePath, labelDir = null, multilevel = false, extension = '.xml', content, classes, format } = {},
+  backupRoot = null,
+) {
   if (!imagePath || typeof content !== 'string') throw new Error('Thiếu đường dẫn ảnh hoặc nội dung nhãn.');
   const imgAbs = path.resolve(String(imagePath));
   const stem = path.basename(imgAbs, path.extname(imgAbs));
   const targetDir = labelTargetDir(imgAbs, labelDir, multilevel);
   const ext = /^(\.xml|_obb\.txt|\.txt|\.json)$/i.test(String(extension)) ? String(extension) : '.xml';
   const targetPath = path.join(targetDir, `${stem}${ext}`);
+  backupBeforeOverwrite(targetPath, content, backupRoot);
   atomicWriteText(targetPath, content);
   if ((format === 'YOLO' || format === 'YOLO-OBB') && Array.isArray(classes) && classes.length > 0) {
     atomicWriteText(path.join(targetDir, 'classes.txt'), classes.map(String).join('\n') + '\n');
@@ -248,6 +295,7 @@ module.exports = {
   saveLabel,
   labelTargetDir,
   backupLabels,
+  resetSaveBackupSession,
   scanImagesSync,
   findMatchingAnnotation,
 };

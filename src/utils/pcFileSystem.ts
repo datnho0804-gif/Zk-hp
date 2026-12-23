@@ -377,15 +377,70 @@ export async function loadFilesFromFolderInput(
 /**
  * Directly writes the annotation file (and `classes.txt` for YOLO/YOLO-OBB) back into the connected PC folder.
  */
+/** Phiên sao lưu trước khi ghi đè (trình duyệt): mỗi tệp nhãn chép một lần cho mỗi lần mở thư mục. */
+export interface PcSaveBackupSession {
+  root: PcDirectoryHandleLike;
+  dirName: string | null;
+  done: Set<string>;
+}
+
+export function createPcSaveBackupSession(root: PcDirectoryHandleLike): PcSaveBackupSession {
+  return { root, dirName: null, done: new Set() };
+}
+
+function backupStampNow(): string {
+  const d = new Date();
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+}
+
+async function backupExistingLabelOnce(
+  dirHandle: PcDirectoryHandleLike,
+  outName: string,
+  newContent: string,
+  session: PcSaveBackupSession,
+): Promise<void> {
+  const key = outName.toLowerCase();
+  if (session.done.has(key)) return;
+  let old: string;
+  try {
+    old = await (await dirHandle.getFileHandle(outName)).getFile().then((f) => f.text());
+  } catch {
+    session.done.add(key); // chưa có tệp nhãn: không có gì để sao lưu
+    return;
+  }
+  if (old === newContent) return;
+  const root = session.root;
+  if (!root.getDirectoryHandle) return;
+  if (!session.dirName) session.dirName = `${backupStampNow()}_truoc-khi-luu`;
+  const backupRoot = await root.getDirectoryHandle('_sao_luu_nhan', { create: true });
+  if (!backupRoot.getDirectoryHandle) return;
+  const target = await backupRoot.getDirectoryHandle(session.dirName, { create: true });
+  const w = await (await target.getFileHandle(outName, { create: true })).createWritable();
+  await w.write(old);
+  await w.close();
+  session.done.add(key);
+}
+
 export async function saveAnnotationToPcDirectory(
   dirHandle: PcDirectoryHandleLike,
   frame: ImageFrame,
   format: ExportFormat,
   classes: string[],
+  backupSession?: PcSaveBackupSession,
 ): Promise<string> {
   const { content, extension } = formatAnnotationOutput(frame, format, classes);
   const baseName = frame.name.replace(/\.[^.]+$/, '');
   const outName = `${baseName}${extension}`;
+  // Chép bản nhãn cũ trước lần ghi đè đầu tiên trong phiên (Ctrl+S, Tự lưu); lỗi sao lưu không chặn việc lưu.
+  if (backupSession) {
+    try {
+      await backupExistingLabelOnce(dirHandle, outName, content, backupSession);
+    } catch {
+      // bỏ qua
+    }
+  }
+  // createWritable ghi vào tệp tạm, chỉ thay tệp thật khi close(): mất điện giữa chừng không làm hỏng nhãn cũ.
 
   const fileHandle = await dirHandle.getFileHandle(outName, { create: true });
   const writable = await fileHandle.createWritable();
