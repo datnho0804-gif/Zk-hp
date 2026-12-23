@@ -1,10 +1,11 @@
 'use strict';
 
-const { app, BrowserWindow, Menu, shell, safeStorage } = require('electron');
+const { app, BrowserWindow, Menu, shell, safeStorage, ipcMain, dialog } = require('electron');
 const path = require('path');
 const http = require('http');
 const fs = require('fs');
 const { AiError, askCloudAi, reviewCloudAi } = require('./geminiAi.cjs');
+const diskFs = require('./diskFs.cjs');
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -194,6 +195,70 @@ function startStaticDistServer(distDir) {
   });
 }
 
+// ---------- Thư mục ảnh trên ổ đĩa (giống bản HPLabel gốc) ----------
+let dirtyCount = 0;
+let closeApproved = false;
+
+function registerDiskIpc() {
+  ipcMain.handle('hplabel:select-directory', async (_evt, opts = {}) => {
+    const result = await dialog.showOpenDialog(mainWindow || undefined, {
+      title: opts.title || 'Chọn thư mục',
+      defaultPath: opts.defaultPath || undefined,
+      properties: ['openDirectory', 'createDirectory'],
+    });
+    return result.canceled || result.filePaths.length === 0 ? null : result.filePaths[0];
+  });
+  ipcMain.handle('hplabel:open-dir', (_evt, opts) => diskFs.openDir(opts));
+  ipcMain.handle('hplabel:read-image', (_evt, filePath) => diskFs.readImageFile(filePath));
+  ipcMain.handle('hplabel:save-label', (_evt, opts) => diskFs.saveLabel(opts));
+  ipcMain.handle('hplabel:backup-labels', (_evt, files) =>
+    diskFs.backupLabels(files, path.join(app.getPath('userData'), 'label-backups')),
+  );
+  ipcMain.handle('hplabel:show-in-folder', (_evt, targetPath) => {
+    if (targetPath) shell.showItemInFolder(String(targetPath));
+    return true;
+  });
+  ipcMain.handle('hplabel:open-path', (_evt, targetPath) => (targetPath ? shell.openPath(String(targetPath)) : ''));
+  ipcMain.on('hplabel:dirty-count', (_evt, count) => {
+    dirtyCount = Number(count) || 0;
+  });
+  ipcMain.on('hplabel:close-ready', (_evt, saved) => {
+    // Lưu lỗi thì giữ cửa sổ mở; giao diện đã báo lỗi.
+    if (!saved || !mainWindow) return;
+    closeApproved = true;
+    mainWindow.close();
+  });
+}
+
+/** Còn ảnh chưa lưu nhãn thì hỏi trước khi thoát, như bản gốc. */
+function guardUnsavedLabels(win) {
+  win.on('close', (evt) => {
+    if (closeApproved || dirtyCount === 0) return;
+    evt.preventDefault();
+    const choice = dialog.showMessageBoxSync(win, {
+      type: 'warning',
+      title: 'HPLabel',
+      message: `Có ${dirtyCount} ảnh chưa lưu nhãn.`,
+      detail: 'Bạn muốn lưu nhãn trước khi thoát không?',
+      buttons: ['Lưu và thoát', 'Thoát không lưu', 'Hủy'],
+      defaultId: 0,
+      cancelId: 2,
+      noLink: true,
+    });
+    if (choice === 0) {
+      win.webContents.send('hplabel:save-before-close');
+    } else if (choice === 1) {
+      closeApproved = true;
+      win.close();
+    }
+  });
+  win.on('closed', () => {
+    mainWindow = null;
+    dirtyCount = 0;
+    closeApproved = false;
+  });
+}
+
 async function createMainWindow() {
   const win = (mainWindow = new BrowserWindow({
     width: 1440,
@@ -216,7 +281,8 @@ async function createMainWindow() {
     {
       label: 'Tệp',
       submenu: [
-        { label: 'Tải lại giao diện', role: 'reload' },
+        // Ctrl+R dành cho "Đổi thư mục lưu nhãn" như bản gốc, nên tải lại giao diện dùng F5.
+        { label: 'Tải lại giao diện', role: 'reload', accelerator: 'F5' },
         { type: 'separator' },
         { label: 'Thoát HPLabel 3.3', role: 'quit' },
       ],
@@ -234,6 +300,7 @@ async function createMainWindow() {
     },
   ];
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+  guardUnsavedLabels(win);
 
   win.webContents.setWindowOpenHandler(({ url }) => {
     shell.openExternal(url);
@@ -261,7 +328,10 @@ if (!app.requestSingleInstanceLock()) {
       mainWindow.focus();
     }
   });
-  app.whenReady().then(createMainWindow);
+  app.whenReady().then(() => {
+    registerDiskIpc();
+    return createMainWindow();
+  });
 }
 
 app.on('window-all-closed', () => {

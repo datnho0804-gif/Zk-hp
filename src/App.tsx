@@ -26,6 +26,8 @@ import {
   Redo2,
   RotateCw,
   Save,
+  SaveAll,
+  History,
   ScanSearch,
   Scissors,
   ShieldAlert,
@@ -92,6 +94,17 @@ import {
 } from './components/ToolsModals';
 import { AuditReportModal } from './components/AuditReportModal';
 import { OfflineIndicator, PcDesktopModal } from './components/PcDesktopModal';
+import { DiskFolderModal } from './components/DiskFolderModal';
+import {
+  backupDiskLabels,
+  describeDiskLabelTarget,
+  getDiskBridge,
+  openDiskWorkspace,
+  readRecentDiskDirs,
+  rememberDiskDir,
+  saveFrameToDisk,
+  type DiskWorkspace,
+} from './utils/diskWorkspace';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 import { usePWAInstall } from './hooks/usePWAInstall';
 import { DEFAULT_SHARPEN_PERCENT } from './vision/displayEnhance';
@@ -103,7 +116,10 @@ import {
   openLocalPcDirectory,
   saveAnnotationToPcDirectory,
   saveSimulationIniToPcDirectory,
+  describeLabelTarget,
+  getLabelDirectory,
   type PcDirectoryHandleLike,
+  type PcFolderLayout,
   type PcFolderLoadResult,
 } from './utils/pcFileSystem';
 
@@ -325,6 +341,15 @@ export default function App() {
   const pwa = usePWAInstall();
   const [pcDirHandle, setPcDirHandle] = useState<PcDirectoryHandleLike | null>(null);
   const [connectedFolderName, setConnectedFolderName] = useState<string | null>(null);
+  const [pcLayout, setPcLayout] = useState<PcFolderLayout>({ imageSubdir: null, labelSubdir: null });
+  // Tự lưu: ảnh đã có nhãn được ghi ra ổ đĩa ngay sau khi sửa (nhớ giữa các lần mở app).
+  const [autoSaveLabeled, setAutoSaveLabeled] = useState<boolean>(() => Boolean(savedPrefs?.autoSaveLabeled));
+  const autoSaveBusyRef = useRef(false);
+  // Bản .exe: thư mục ảnh trên ổ đĩa (đường dẫn thật), giống bản HPLabel gốc.
+  const [diskWs, setDiskWs] = useState<DiskWorkspace | null>(null);
+  const [diskModalOpen, setDiskModalOpen] = useState(false);
+  const [diskProgress, setDiskProgress] = useState<{ done: number; total: number } | null>(null);
+  const [recentDiskDirs, setRecentDiskDirs] = useState<DiskWorkspace[]>(() => readRecentDiskDirs());
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const folderInputRef = useRef<HTMLInputElement>(null);
@@ -345,12 +370,22 @@ export default function App() {
           pixelZoom,
           autoMarkKind,
           autoMarkRejectLabel: autoMarkRejectChoice,
+          autoSaveLabeled,
         }),
       );
     } catch {
       // Ignore storage quota errors
     }
-  }, [darkMode, bottomBarVisible, collapsedCols, sharpenPercent, pixelZoom, autoMarkKind, autoMarkRejectChoice]);
+  }, [
+    darkMode,
+    bottomBarVisible,
+    collapsedCols,
+    sharpenPercent,
+    pixelZoom,
+    autoMarkKind,
+    autoMarkRejectChoice,
+    autoSaveLabeled,
+  ]);
 
   const filteredFrames = useMemo(
     () =>
@@ -557,6 +592,7 @@ export default function App() {
   const applyLoadedPcFolder = useCallback((result: PcFolderLoadResult) => {
     setConnectedFolderName(result.folderName);
     setPcDirHandle(result.dirHandle);
+    setPcLayout(result.layout);
     if (result.discoveredClasses.length > 0) {
       setClasses(result.discoveredClasses);
     }
@@ -580,10 +616,15 @@ export default function App() {
         extras.push('nạp Khung Nền từ simulation.ini');
       }
       if (result.dirHandle) {
-        extras.push('Ctrl+S lưu thẳng ổ đĩa');
+        extras.push(`nhãn lưu vào ${describeLabelTarget(result.folderName, result.layout)}`);
+      } else {
+        extras.push('chỉ đọc (trình duyệt này không cho ghi lại thư mục)');
       }
+      const labeledCount = result.frames.filter((f) => f.boxes.length > 0).length;
       setStatusMessage(
-        `Đã mở thư mục "${result.folderName}": ${result.frames.length} ảnh${extras.length ? ` · ${extras.join(' · ')}` : ''}.`,
+        `Đã mở thư mục "${result.folderName}"${
+          result.layout.imageSubdir ? ` (ảnh trong ${result.layout.imageSubdir})` : ''
+        }: ${result.frames.length} ảnh, ${labeledCount} ảnh đã có nhãn${extras.length ? ` · ${extras.join(' · ')}` : ''}.`,
       );
       setPcModalOpen(false);
     } else {
@@ -594,6 +635,10 @@ export default function App() {
   }, [clearHistory]);
 
   const handleOpenPcDirectFolder = useCallback(async () => {
+    if (getDiskBridge()) {
+      setDiskModalOpen(true);
+      return;
+    }
     if (!isDirectoryPickerSupported() || isRunningInsideIframe()) {
       folderInputRef.current?.click();
       return;
@@ -606,6 +651,78 @@ export default function App() {
       folderInputRef.current?.click();
     }
   }, [classes, applyLoadedPcFolder]);
+
+  const handleOpenDiskWorkspace = useCallback(
+    async (ws: DiskWorkspace) => {
+      const dirty = framesRef.current.filter((f) => f.dirty && (f.diskPath || pcDirHandle)).length;
+      if (dirty > 0 && !window.confirm(`Còn ${dirty} ảnh chưa lưu nhãn. Vẫn mở thư mục khác?`)) return;
+      const onProgress = (done: number, total: number) => setDiskProgress({ done, total });
+      let res = await openDiskWorkspace(ws, classes, onProgress);
+      // Chọn thư mục cha (chứa IMAGE\\) mà quên bật quét đa cấp: tự quét đa cấp như cấu trúc image\\ + label\\.
+      if (res.frames.length === 0 && !ws.multilevel) {
+        res = await openDiskWorkspace({ ...ws, multilevel: true }, classes, onProgress);
+      }
+      setDiskProgress(null);
+      if (res.frames.length === 0) {
+        throw new Error(
+          `Không tìm thấy ảnh PNG, JPG, BMP, WEBP, TIFF trong ${ws.imageDir}` +
+            (ws.multilevel ? '.' : '. Nếu ảnh nằm trong thư mục con (image\\), hãy bật "Quét thư mục đa cấp".'),
+        );
+      }
+      setDiskWs(res.workspace);
+      setRecentDiskDirs(rememberDiskDir(res.workspace));
+      setPcDirHandle(null);
+      setConnectedFolderName(res.workspace.imageDir);
+      setClasses(res.classes);
+      if (res.detectedFormat) setExportFormat(res.detectedFormat);
+      if (res.bgModel) {
+        setBgModel(res.bgModel);
+        setBgMargin(res.bgModel.margin);
+      }
+      setFrames(res.frames);
+      framesRef.current = res.frames;
+      clearHistory();
+      setActiveFrameId(res.frames[0].id);
+      setSelectedBoxId(null);
+      const labeled = res.frames.filter((f) => f.boxes.length > 0).length;
+      setStatusMessage(
+        `Đã mở ${res.workspace.imageDir}: ${res.frames.length} ảnh, ${labeled} ảnh đã có nhãn` +
+          (res.skippedCount > 0 ? `, bỏ qua ${res.skippedCount} tệp lỗi` : '') +
+          ` · nhãn lưu vào ${describeDiskLabelTarget(res.workspace)}.`,
+      );
+      setDiskModalOpen(false);
+      setPcModalOpen(false);
+    },
+    [classes, clearHistory, pcDirHandle],
+  );
+
+  /** Ctrl+R: đổi thư mục lưu nhãn (như bản gốc). Không còn ảnh chưa lưu thì nạp lại nhãn từ thư mục mới. */
+  const handleChangeLabelDir = useCallback(async () => {
+    const bridge = getDiskBridge();
+    if (!bridge?.selectDirectory || !diskWs) {
+      setStatusMessage('Đổi thư mục lưu nhãn chỉ có ở bản .exe, sau khi mở thư mục bằng nút "Thư mục".');
+      return;
+    }
+    const picked = await bridge.selectDirectory({
+      title: 'Chọn thư mục lưu nhãn',
+      defaultPath: diskWs.labelDir ?? diskWs.imageDir,
+    });
+    if (!picked) return;
+    const next: DiskWorkspace = { ...diskWs, labelDir: picked, labelTarget: picked };
+    const dirty = framesRef.current.filter((f) => f.dirty).length;
+    if (dirty === 0) {
+      try {
+        await handleOpenDiskWorkspace(next);
+        return;
+      } catch (err) {
+        setStatusMessage(err instanceof Error ? err.message : 'Không nạp được thư mục nhãn mới.');
+        return;
+      }
+    }
+    setDiskWs(next);
+    setRecentDiskDirs(rememberDiskDir(next));
+    setStatusMessage(`Nhãn sẽ lưu vào ${picked}. Còn ${dirty} ảnh chưa lưu: bấm Lưu hết để ghi vào thư mục mới.`);
+  }, [diskWs, handleOpenDiskWorkspace]);
 
   const handleFolderInputChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const fileList = e.target.files;
@@ -620,26 +737,165 @@ export default function App() {
     }
   };
 
+  const canDirectSave = Boolean(diskWs || pcDirHandle);
+  const labelTargetText = diskWs
+    ? describeDiskLabelTarget(diskWs)
+    : pcDirHandle
+      ? describeLabelTarget(pcDirHandle.name, pcLayout)
+      : '';
+
+  /** Ghi nhãn một ảnh ra ổ đĩa: đường dẫn thật (bản .exe) hoặc thư mục đã nối (trình duyệt). */
+  const writeFrameLabel = useCallback(
+    async (frame: ImageFrame): Promise<string> => {
+      if (diskWs && frame.diskPath) return saveFrameToDisk(frame, diskWs, exportFormat, classes);
+      if (pcDirHandle) {
+        const labelDir = await getLabelDirectory(pcDirHandle, pcLayout);
+        return saveAnnotationToPcDirectory(labelDir, frame, exportFormat, classes);
+      }
+      throw new Error('Chưa mở thư mục ảnh trên ổ đĩa.');
+    },
+    [diskWs, pcDirHandle, pcLayout, exportFormat, classes],
+  );
+
+  /** Bỏ dấu "chưa lưu" cho các ảnh vừa ghi, nếu khung không đổi trong lúc đang ghi. */
+  const markFramesSaved = useCallback((saved: Map<string, { boxes: ImageFrame['boxes']; path: string }>) => {
+    if (saved.size === 0) return;
+    setFrames((prev) => {
+      const next = prev.map((f) => {
+        const s = saved.get(f.id);
+        if (!s) return f;
+        return {
+          ...f,
+          hasLabelFile: true,
+          annotationPath: f.diskPath ? s.path : f.annotationPath,
+          dirty: f.boxes === s.boxes ? false : f.dirty,
+        };
+      });
+      framesRef.current = next;
+      return next;
+    });
+  }, []);
+
   const handleSaveActiveFrame = useCallback(async () => {
     if (!activeFrame) return;
-    if (!pcDirHandle) {
+    if (!canDirectSave) {
       setExportSheetOpen(true);
       return;
     }
     try {
-      const savedName = await saveAnnotationToPcDirectory(
-        pcDirHandle,
-        activeFrame,
-        exportFormat,
-        classes,
-      );
-      updateFrame(activeFrame.id, (prev) => ({ ...prev, dirty: false }), null);
-      setStatusMessage(`Đã lưu trực tiếp ${savedName} vào thư mục "${pcDirHandle.name}".`);
+      const savedName = await writeFrameLabel(activeFrame);
+      markFramesSaved(new Map([[activeFrame.id, { boxes: activeFrame.boxes, path: savedName }]]));
+      setStatusMessage(diskWs ? `Đã lưu nhãn: ${savedName}` : `Đã lưu ${savedName} vào ${labelTargetText}.`);
     } catch {
       setStatusMessage('Không thể ghi trực tiếp vào thư mục PC. Đã mở bảng Xuất nhãn dự phòng.');
       setExportSheetOpen(true);
     }
-  }, [activeFrame, pcDirHandle, exportFormat, classes, updateFrame]);
+  }, [activeFrame, canDirectSave, writeFrameLabel, markFramesSaved, diskWs, labelTargetText]);
+
+  /**
+   * Ghi ra ổ đĩa mọi ảnh đã có nhãn mà chưa lưu. Ảnh chưa có nhãn bị bỏ qua; ảnh vốn có tệp nhãn
+   * mà nay đã xóa hết khung thì vẫn ghi để tệp trên ổ đĩa không còn khung cũ.
+   */
+  const saveLabeledFrames = useCallback(
+    async (opts: { onlyDirty: boolean; quiet: boolean }): Promise<number> => {
+      if (!canDirectSave || autoSaveBusyRef.current) return 0;
+      const todo = framesRef.current.filter(
+        (f) =>
+          !f.isSynthetic &&
+          (f.boxes.length > 0 || f.hasLabelFile) &&
+          (!opts.onlyDirty || f.dirty),
+      );
+      if (todo.length === 0) {
+        if (!opts.quiet) setStatusMessage('Không có ảnh đã có nhãn nào cần lưu.');
+        return 0;
+      }
+      autoSaveBusyRef.current = true;
+      let saved = 0;
+      let failed = 0;
+      const savedById = new Map<string, { boxes: ImageFrame['boxes']; path: string }>();
+      try {
+        for (const f of todo) {
+          try {
+            const path = await writeFrameLabel(f);
+            savedById.set(f.id, { boxes: f.boxes, path });
+            saved++;
+          } catch {
+            failed++;
+          }
+        }
+      } finally {
+        autoSaveBusyRef.current = false;
+      }
+      markFramesSaved(savedById);
+      const where = labelTargetText;
+      if (failed > 0) {
+        setStatusMessage(`Tự lưu: ghi được ${saved} ảnh, lỗi ${failed} ảnh khi ghi vào ${where}.`);
+      } else if (!opts.quiet || saved > 1) {
+        setStatusMessage(`Đã lưu nhãn ${saved} ảnh vào ${where}.`);
+      }
+      return saved;
+    },
+    [canDirectSave, writeFrameLabel, markFramesSaved, labelTargetText],
+  );
+
+  const handleSaveAllLabeled = useCallback(() => {
+    if (!canDirectSave) {
+      setStatusMessage('Mở thư mục ảnh bằng nút "Thư mục" (bản .exe hoặc Chrome/Edge) để lưu thẳng ra ổ đĩa.');
+      return;
+    }
+    void saveLabeledFrames({ onlyDirty: false, quiet: false });
+  }, [canDirectSave, saveLabeledFrames]);
+
+  const handleToggleAutoSave = useCallback(() => {
+    setAutoSaveLabeled((on) => {
+      const next = !on;
+      if (next && !canDirectSave) {
+        setStatusMessage('Đã bật Tự lưu. Mở thư mục ảnh bằng nút "Thư mục" để bắt đầu ghi nhãn ra ổ đĩa.');
+      } else {
+        setStatusMessage(
+          next
+            ? 'Đã bật Tự lưu: ảnh đã có nhãn được ghi ra ổ đĩa ngay sau mỗi lần sửa.'
+            : 'Đã tắt Tự lưu. Bấm Ctrl+S để lưu ảnh đang xem, Ctrl+Shift+S để lưu mọi ảnh đã có nhãn.',
+        );
+      }
+      return next;
+    });
+  }, [canDirectSave]);
+
+  // Tự lưu: chờ người dùng ngừng sửa 0,8 giây rồi ghi các ảnh đã có nhãn còn chưa lưu.
+  useEffect(() => {
+    if (!autoSaveLabeled || !canDirectSave) return;
+    if (!frames.some((f) => f.dirty && (f.boxes.length > 0 || f.hasLabelFile))) return;
+    const t = window.setTimeout(() => {
+      void saveLabeledFrames({ onlyDirty: true, quiet: true });
+    }, 800);
+    return () => window.clearTimeout(t);
+  }, [frames, autoSaveLabeled, canDirectSave, saveLabeledFrames]);
+
+  // Bản .exe: báo số ảnh chưa lưu để hỏi khi thoát ("Lưu và thoát / Thoát không lưu / Hủy"), như bản gốc.
+  const unsavedDiskCount = useMemo(
+    () => (canDirectSave ? frames.filter((f) => f.dirty && !f.isSynthetic).length : 0),
+    [frames, canDirectSave],
+  );
+  useEffect(() => {
+    window.hplabelDesktop?.setDirtyCount?.(unsavedDiskCount);
+  }, [unsavedDiskCount]);
+  useEffect(
+    () =>
+      window.hplabelDesktop?.onSaveBeforeClose?.(async () => {
+        const pending = framesRef.current.filter((f) => f.dirty && !f.isSynthetic);
+        for (const f of pending) {
+          try {
+            await writeFrameLabel(f);
+          } catch {
+            setStatusMessage(`Không lưu được nhãn ảnh ${f.name}. Chưa thoát để bạn kiểm tra.`);
+            return false;
+          }
+        }
+        return true;
+      }),
+    [writeFrameLabel],
+  );
 
   const handleSaveSimulationIniToPc = useCallback(async () => {
     if (!pcDirHandle || !bgModel) return;
@@ -1368,6 +1624,14 @@ export default function App() {
     setBatchUndoSnapshot(
       framesRef.current.map((f) => ({ ...f, boxes: f.boxes.map((b) => ({ ...b })) })),
     );
+    if (diskWs) {
+      try {
+        const dir = await backupDiskLabels(framesRef.current);
+        return dir ? `đã sao lưu nhãn cũ vào ${dir}` : 'chưa có tệp nhãn nào trên ổ đĩa để sao lưu';
+      } catch {
+        return 'không sao lưu được nhãn cũ, nhãn cũ vẫn giữ trong bộ nhớ (Ctrl+Z)';
+      }
+    }
     if (!pcDirHandle) return 'nhãn cũ giữ trong bộ nhớ (Ctrl+Z hoặc Xử lý lô → Hoàn tác)';
     try {
       const path = await backupAnnotationsToPcDirectory(
@@ -1380,7 +1644,7 @@ export default function App() {
     } catch {
       return 'không ghi được bản sao lưu ra ổ đĩa, nhãn cũ vẫn giữ trong bộ nhớ (Ctrl+Z)';
     }
-  }, [pcDirHandle, exportFormat, classes]);
+  }, [diskWs, pcDirHandle, exportFormat, classes]);
 
   const handleSplitAll = useCallback(async () => {
     const list = framesRef.current.filter((f) => f.rgba && f.boxes.length > 0);
@@ -1390,7 +1654,9 @@ export default function App() {
     }
     const ok = window.confirm(
       `Tách mọi khung ôm từ 2 hạt trở lên thành từng khung riêng trên ${list.length} ảnh?\n` +
-        (pcDirHandle
+        (diskWs
+          ? 'Nhãn cũ sẽ được sao lưu vào thư mục label-backups của HPLabel trước khi tách.'
+          : pcDirHandle
           ? 'Nhãn cũ sẽ được sao lưu vào thư mục _sao_luu_nhan trước khi tách.'
           : 'Nhãn cũ được giữ trong bộ nhớ, bấm Ctrl+Z để hoàn tác.'),
     );
@@ -1420,7 +1686,7 @@ export default function App() {
     setStatusMessage(
       `Tách khung toàn bộ ảnh: ${split} khung ôm nhiều hạt → ${created} khung riêng · ${backupNote}.`,
     );
-  }, [pcDirHandle, backupBeforeBatch, ensureBgModel, pushUndo, updateFrame]);
+  }, [diskWs, pcDirHandle, backupBeforeBatch, ensureBgModel, pushUndo, updateFrame]);
 
   const deleteBoxesOnActive = useCallback(
     (ids: string[], label: string) => {
@@ -1482,7 +1748,9 @@ export default function App() {
     }
     const ok = window.confirm(
       `Dọn cả thư mục: xóa mọi khung trống (không chứa hạt) trên ${list.length} ảnh?\n` +
-        (pcDirHandle
+        (diskWs
+          ? 'Nhãn cũ sẽ được sao lưu vào thư mục label-backups của HPLabel trước khi dọn.'
+          : pcDirHandle
           ? 'Nhãn cũ sẽ được sao lưu vào thư mục _sao_luu_nhan trước khi dọn.'
           : 'Bấm Ctrl+Z để hoàn tác nếu cần.'),
     );
@@ -1516,7 +1784,7 @@ export default function App() {
     }
     setSelectedBoxId(null);
     setStatusMessage(`Dọn cả thư mục: xóa ${removed} khung trống trên ${touched} ảnh · ${backupNote}.`);
-  }, [pcDirHandle, backupBeforeBatch, ensureBgModel, pushUndo, updateFrame]);
+  }, [diskWs, pcDirHandle, backupBeforeBatch, ensureBgModel, pushUndo, updateFrame]);
 
   // Cloud AI previews & endpoints
   const aiTargetPreview = useMemo(() => {
@@ -1659,7 +1927,13 @@ export default function App() {
       }
       if (e.ctrlKey && e.key.toLowerCase() === 's') {
         e.preventDefault();
-        void handleSaveActiveFrame();
+        if (e.shiftKey) handleSaveAllLabeled();
+        else void handleSaveActiveFrame();
+        return;
+      }
+      if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === 'r' && diskWs) {
+        e.preventDefault();
+        void handleChangeLabelDir();
         return;
       }
       if (!isInput && e.ctrlKey && !e.altKey) {
@@ -1761,6 +2035,9 @@ export default function App() {
     handleDuplicateBox,
     handleRotateSelectedBox,
     handleSaveActiveFrame,
+    handleSaveAllLabeled,
+    handleChangeLabelDir,
+    diskWs,
     handleUndo,
     handleRedo,
     handleAutoMarkCurrent,
@@ -1906,7 +2183,7 @@ export default function App() {
             onClick={() => void handleSaveActiveFrame()}
             className="h-8 px-2.5 sm:px-3.5 rounded-lg bg-[#0056b3] hover:bg-[#004494] text-white text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 active:scale-[0.98]"
           >
-            {pcDirHandle ? (
+            {canDirectSave ? (
               <>
                 <Save className="w-3.5 h-3.5" strokeWidth={1.75} />
                 <span>Lưu PC</span>
@@ -1957,12 +2234,35 @@ export default function App() {
               title="Lưu nhãn (Ctrl+S)"
               className={railBtnClass(false)}
             >
-              {pcDirHandle ? (
+              {canDirectSave ? (
                 <Save className="w-4 h-4" strokeWidth={1.75} />
               ) : (
                 <Download className="w-4 h-4" strokeWidth={1.75} />
               )}
               <span>Lưu nhãn</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleToggleAutoSave}
+              aria-pressed={autoSaveLabeled}
+              title={
+                autoSaveLabeled
+                  ? 'Tự lưu đang bật: ảnh đã có nhãn được ghi ra ổ đĩa ngay sau khi sửa. Bấm để tắt.'
+                  : 'Bật tự lưu: ảnh đã có nhãn được ghi ra ổ đĩa ngay sau khi sửa (ảnh chưa có nhãn bỏ qua)'
+              }
+              className={railBtnClass(autoSaveLabeled)}
+            >
+              <History className="w-4 h-4" strokeWidth={1.75} />
+              <span>{autoSaveLabeled ? 'Tự lưu: Bật' : 'Tự lưu: Tắt'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleSaveAllLabeled}
+              title="Lưu ngay mọi ảnh đã có nhãn ra ổ đĩa (Ctrl+Shift+S)"
+              className={railBtnClass(false)}
+            >
+              <SaveAll className="w-4 h-4" strokeWidth={1.75} />
+              <span>Lưu hết</span>
             </button>
             <button
               type="button"
@@ -2858,6 +3158,17 @@ export default function App() {
 
       <BenchmarkQaSheet open={benchmarkOpen} onClose={() => setBenchmarkOpen(false)} />
 
+      <DiskFolderModal
+        open={diskModalOpen}
+        current={diskWs}
+        recentDirs={recentDiskDirs}
+        progress={diskProgress}
+        onOpen={handleOpenDiskWorkspace}
+        onClose={() => {
+          setDiskModalOpen(false);
+          setDiskProgress(null);
+        }}
+      />
       <PcDesktopModal
         open={pcModalOpen}
         isOnline={isOnline}
@@ -2867,7 +3178,7 @@ export default function App() {
         isIOS={pwa.isIOS}
         isInIframe={pwa.isInIframe}
         connectedFolderName={connectedFolderName}
-        hasDirectSave={Boolean(pcDirHandle)}
+        hasDirectSave={canDirectSave}
         bgModel={bgModel}
         onPromptInstall={pwa.promptInstall}
         onOpenDirectFolder={() => void handleOpenPcDirectFolder()}
