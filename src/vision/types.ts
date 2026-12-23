@@ -84,6 +84,8 @@ export interface AnnotationBox {
   source: 'manual' | 'anomaly' | 'quick' | 'ai' | 'simulation' | 'svm' | 'auto' | 'split';
   verified?: boolean;
   difficult?: boolean;
+  /** PascalVOC <truncated>: hạt bị cắt ở mép ảnh (giữ nguyên khi đọc rồi ghi lại). */
+  truncated?: boolean;
   visible?: boolean;
   featurePoints?: Point2D[];
 }
@@ -109,6 +111,8 @@ export interface ImageFrame {
   boxes: AnnotationBox[];
   verified: boolean;
   dirty: boolean;
+  /** Ảnh này đã có tệp nhãn trên ổ đĩa (để tự lưu ghi đè cả khi đã xóa hết khung). */
+  hasLabelFile?: boolean;
   rgba?: Uint8ClampedArray;
   dataUrl?: string;
 }

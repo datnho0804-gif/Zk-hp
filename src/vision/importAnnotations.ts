@@ -40,6 +40,7 @@ export function parsePascalVOCXml(
 
     const difficultMatch = block.match(/<difficult>\s*(1|true)\s*<\/difficult>/i);
     const difficult = Boolean(difficultMatch);
+    const truncated = /<truncated>\s*(1|true)\s*<\/truncated>/i.test(block);
 
     const xmin = Number(block.match(/<xmin>\s*([-+]?\d+(?:\.\d+)?)\s*<\/xmin>/i)?.[1]);
     const ymin = Number(block.match(/<ymin>\s*([-+]?\d+(?:\.\d+)?)\s*<\/ymin>/i)?.[1]);
@@ -70,6 +71,7 @@ export function parsePascalVOCXml(
       label,
       rect: { x: Math.round(x0), y: Math.round(y0), w, h },
       difficult,
+      truncated: truncated || undefined,
       featurePoints: featurePoints.length > 0 ? featurePoints : undefined,
       source: 'manual',
       visible: true,

@@ -19,12 +19,51 @@ export interface PcDirectoryHandleLike {
 export interface PcFolderLoadResult {
   folderName: string;
   dirHandle: PcDirectoryHandleLike | null;
+  /** Bố cục thư mục: ảnh và nhãn ở đâu, nhãn sẽ lưu vào đâu. */
+  layout: PcFolderLayout;
   frames: ImageFrame[];
   bgModel: BackgroundRoiModel | null;
   discoveredClasses: string[];
   importedAnnotationCount: number;
   detectedFormat: ExportFormat | null;
   skippedCount: number;
+}
+
+/**
+ * Bố cục thư mục giống bản Windows gốc: thư mục dự án chứa `IMAGE\` (ảnh .bmp) và `LABEL\` (nhãn .xml).
+ * Nếu ảnh nằm ngay trong thư mục đã mở thì nhãn đọc/lưu cạnh ảnh (hoặc trong `LABEL\` nếu có sẵn).
+ */
+export interface PcFolderLayout {
+  /** Tên thư mục con chứa ảnh (vd "IMAGE"), null nếu ảnh nằm ngay thư mục đã mở. */
+  imageSubdir: string | null;
+  /** Tên thư mục con chứa nhãn (vd "LABEL"), null nếu nhãn lưu cạnh ảnh. */
+  labelSubdir: string | null;
+}
+
+const IMAGE_DIR_RE = /^(image|images|img|imgs|jpegimages|anh|hinh)$/i;
+const LABEL_DIR_RE = /^(label|labels|annotation|annotations|xml|nhan)$/i;
+/** Tên thư mục nhãn tạo mới khi ảnh nằm trong IMAGE\ mà chưa có thư mục nhãn (giống bản gốc). */
+export const DEFAULT_LABEL_SUBDIR = 'LABEL';
+
+/** Mô tả ngắn nơi lưu nhãn, để hiện trên thanh trạng thái. */
+export function describeLabelTarget(folderName: string, layout: PcFolderLayout): string {
+  if (layout.labelSubdir) return `${folderName}\\${layout.labelSubdir}`;
+  if (layout.imageSubdir) return `${folderName}\\${layout.imageSubdir}`;
+  return folderName;
+}
+
+/**
+ * Lấy thư mục để ghi nhãn theo bố cục. Ảnh trong IMAGE\ mà chưa có thư mục nhãn thì tạo LABEL\.
+ */
+export async function getLabelDirectory(
+  root: PcDirectoryHandleLike,
+  layout: PcFolderLayout,
+): Promise<PcDirectoryHandleLike> {
+  if (layout.labelSubdir) {
+    if (!root.getDirectoryHandle) throw new Error('Không mở được thư mục nhãn.');
+    return root.getDirectoryHandle(layout.labelSubdir, { create: true });
+  }
+  return root;
 }
 
 export function isDirectoryPickerSupported(): boolean {
@@ -78,6 +117,7 @@ async function buildFramesFromFileMap(
   existingClasses: string[],
   folderName: string,
   dirHandle: PcDirectoryHandleLike | null,
+  layout: PcFolderLayout,
 ): Promise<PcFolderLoadResult> {
   // Check classes.txt & simulation.ini first
   const mergedClasses = [...existingClasses];
@@ -179,6 +219,7 @@ async function buildFramesFromFileMap(
         boxes,
         verified,
         dirty: false,
+        hasLabelFile: candidates.length > 0,
       });
     } catch {
       skippedCount++;
@@ -188,6 +229,7 @@ async function buildFramesFromFileMap(
   return {
     folderName,
     dirHandle,
+    layout,
     frames,
     bgModel,
     discoveredClasses: mergedClasses,
@@ -213,26 +255,70 @@ export async function openLocalPcDirectory(existingClasses: string[]): Promise<P
   }
 
   const dirHandle = await picker({ mode: 'readwrite' });
-  const imageFiles: File[] = [];
-  const textFiles = new Map<string, File>();
+
+  // Đọc cấp đầu: tệp ở gốc + thư mục con IMAGE\ / LABEL\ (nếu có).
+  const rootImages: File[] = [];
+  const rootText = new Map<string, File>();
+  let imageDir: PcDirectoryHandleLike | null = null;
+  let labelDir: PcDirectoryHandleLike | null = null;
+  let imageSubdir: string | null = null;
+  let labelSubdir: string | null = null;
 
   for await (const [entryName, handle] of dirHandle.entries()) {
-    if (handle.kind !== 'file') continue;
-    const file = await (handle as FileSystemFileHandle).getFile();
+    if (handle.kind === 'directory') {
+      if (!imageDir && IMAGE_DIR_RE.test(entryName)) {
+        imageDir = handle as unknown as PcDirectoryHandleLike;
+        imageSubdir = entryName;
+      } else if (!labelDir && LABEL_DIR_RE.test(entryName)) {
+        labelDir = handle as unknown as PcDirectoryHandleLike;
+        labelSubdir = entryName;
+      }
+      continue;
+    }
     const lower = entryName.toLowerCase();
     if (IMAGE_EXT_RE.test(lower)) {
-      imageFiles.push(file);
+      rootImages.push(await (handle as FileSystemFileHandle).getFile());
     } else if (ANN_EXT_RE.test(lower) || lower === 'simulation.ini') {
-      textFiles.set(lower, file);
+      rootText.set(lower, await (handle as FileSystemFileHandle).getFile());
     }
   }
 
-  return buildFramesFromFileMap(imageFiles, textFiles, existingClasses, dirHandle.name, dirHandle);
+  const readFlat = async (dir: PcDirectoryHandleLike) => {
+    const images: File[] = [];
+    const text = new Map<string, File>();
+    for await (const [entryName, handle] of dir.entries()) {
+      if (handle.kind !== 'file') continue;
+      const lower = entryName.toLowerCase();
+      if (IMAGE_EXT_RE.test(lower)) images.push(await (handle as FileSystemFileHandle).getFile());
+      else if (ANN_EXT_RE.test(lower) || lower === 'simulation.ini') {
+        text.set(lower, await (handle as FileSystemFileHandle).getFile());
+      }
+    }
+    return { images, text };
+  };
+
+  const imgPart = imageDir && rootImages.length === 0 ? await readFlat(imageDir) : null;
+  const lblPart = labelDir ? await readFlat(labelDir) : null;
+  const usesImageSubdir = Boolean(imgPart);
+
+  const imageFiles = imgPart ? imgPart.images : rootImages;
+  // Gộp tệp chữ: gốc < thư mục ảnh < thư mục nhãn (nhãn trong LABEL\ được ưu tiên).
+  const textFiles = new Map<string, File>(rootText);
+  if (imgPart) for (const [k, v] of imgPart.text) textFiles.set(k, v);
+  if (lblPart) for (const [k, v] of lblPart.text) textFiles.set(k, v);
+
+  const layout: PcFolderLayout = {
+    imageSubdir: usesImageSubdir ? imageSubdir : null,
+    labelSubdir: labelSubdir ?? (usesImageSubdir ? DEFAULT_LABEL_SUBDIR : null),
+  };
+
+  return buildFramesFromFileMap(imageFiles, textFiles, existingClasses, dirHandle.name, dirHandle, layout);
 }
 
 /**
  * Universal folder loader fallback using `<input type="file" webkitdirectory />`.
  * Works even inside iframes or Firefox/Safari where `showDirectoryPicker` is unavailable.
+ * Chỉ đọc (không ghi lại được), nhưng hiểu cùng bố cục IMAGE\ + LABEL\ như khi mở trực tiếp.
  */
 export async function loadFilesFromFolderInput(
   fileList: FileList,
@@ -242,23 +328,50 @@ export async function loadFilesFromFolderInput(
   const firstRel = (files[0] as File & { webkitRelativePath?: string })?.webkitRelativePath ?? '';
   const folderName = firstRel.includes('/') ? firstRel.split('/')[0] : 'Thư mục cục bộ';
 
-  const imageFiles: File[] = [];
-  const textFiles = new Map<string, File>();
+  const rootImages: File[] = [];
+  const rootText = new Map<string, File>();
+  const subImages = new Map<string, File[]>();
+  const subText = new Map<string, Map<string, File>>();
 
   for (const file of files) {
-    // Chỉ đọc tệp ở cấp đầu của thư mục (giống khi mở bằng showDirectoryPicker), để không lẫn
-    // ảnh/nhãn trong thư mục con như `_sao_luu_nhan`.
+    // Chỉ đọc cấp đầu và một cấp thư mục con (IMAGE\, LABEL\); bỏ qua sâu hơn như `_sao_luu_nhan`.
     const rel = (file as File & { webkitRelativePath?: string }).webkitRelativePath ?? '';
-    if (rel.split('/').length > 2) continue;
+    const parts = rel.split('/');
+    if (parts.length > 3) continue;
+    const sub = parts.length === 3 ? parts[1] : null;
     const lower = file.name.toLowerCase();
-    if (IMAGE_EXT_RE.test(lower)) {
-      imageFiles.push(file);
-    } else if (ANN_EXT_RE.test(lower) || lower === 'simulation.ini') {
-      textFiles.set(lower, file);
+    const isImg = IMAGE_EXT_RE.test(lower);
+    const isText = ANN_EXT_RE.test(lower) || lower === 'simulation.ini';
+    if (!isImg && !isText) continue;
+    if (!sub) {
+      if (isImg) rootImages.push(file);
+      else rootText.set(lower, file);
+    } else if (isImg) {
+      const list = subImages.get(sub) ?? [];
+      list.push(file);
+      subImages.set(sub, list);
+    } else {
+      const m = subText.get(sub) ?? new Map<string, File>();
+      m.set(lower, file);
+      subText.set(sub, m);
     }
   }
 
-  return buildFramesFromFileMap(imageFiles, textFiles, existingClasses, folderName, null);
+  const allSubs = new Set([...subImages.keys(), ...subText.keys()]);
+  const imageSubdir = [...allSubs].find((n) => IMAGE_DIR_RE.test(n)) ?? null;
+  const labelSubdir = [...allSubs].find((n) => LABEL_DIR_RE.test(n)) ?? null;
+  const usesImageSubdir = Boolean(imageSubdir) && rootImages.length === 0;
+
+  const imageFiles = usesImageSubdir ? subImages.get(imageSubdir!) ?? [] : rootImages;
+  const textFiles = new Map<string, File>(rootText);
+  if (usesImageSubdir) for (const [k, v] of subText.get(imageSubdir!) ?? []) textFiles.set(k, v);
+  if (labelSubdir) for (const [k, v] of subText.get(labelSubdir) ?? []) textFiles.set(k, v);
+
+  const layout: PcFolderLayout = {
+    imageSubdir: usesImageSubdir ? imageSubdir : null,
+    labelSubdir: labelSubdir ?? (usesImageSubdir ? DEFAULT_LABEL_SUBDIR : null),
+  };
+  return buildFramesFromFileMap(imageFiles, textFiles, existingClasses, folderName, null, layout);
 }
 
 /**
